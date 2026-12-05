@@ -3,18 +3,18 @@ These are shared with any other OpenCode/hf use on this Mac
 Free disk before:
 Filesystem      Size    Used   Avail Capacity iused ifree %iused  Mounted on
 /dev/disk3s5   460Gi   301Gi   131Gi    70%    4.2M  1.4G    0%   /System/Volumes/Data
-Remove /Users/aziz/Development/AI/Qwen4/llama.cpp  [490M]
-Remove /Users/aziz/Development/AI/Qwen4/models  [35G]
-Remove /Users/aziz/Development/AI/Qwen4/tools  [925M]
-Remove /Users/aziz/Development/AI/Qwen4/playground  [8.0K]
-Remove /Users/aziz/.cache/huggingface/hub/models--unsloth--Qwen4-35B-A3B-GGUF  [4.0K]
-Remove /Users/aziz/.cache/huggingface/hub/.locks/models--unsloth--Qwen4-35B-A3B-GGUF  [0 (absent)]
-Remove /Users/aziz/.config/opencode  [62M]
-Remove /Users/aziz/.local/share/opencode  [2.5M]
-Remove /Users/aziz/.cache/opencode  [6.5M]
-Remove /Users/aziz/.local/state/opencode  [8.0K]
-Run uv tool uninstall huggingface-hub  [22M at /Users/aziz/.local/share/uv/tools/huggingface-hub]
-Stop server /Users/aziz/Development/AI/Qwen4/llama.cpp/build/bin/llama-server  [PIDs: 37654]
+Remove ~/Development/AI/Qwen4/llama.cpp  [490M]
+Remove ~/Development/AI/Qwen4/models  [35G]
+Remove ~/Development/AI/Qwen4/tools  [925M]
+Remove ~/Development/AI/Qwen4/playground  [8.0K]
+Remove ~/.cache/huggingface/hub/models--unsloth--Qwen4-35B-A3B-GGUF  [4.0K]
+Remove ~/.cache/huggingface/hub/.locks/models--unsloth--Qwen4-35B-A3B-GGUF  [0 (absent)]
+Remove ~/.config/opencode  [62M]
+Remove ~/.local/share/opencode  [2.5M]
+Remove ~/.cache/opencode  [6.5M]
+Remove ~/.local/state/opencode  [8.0K]
+Run uv tool uninstall huggingface-hub  [22M at ~/.local/share/uv/tools/huggingface-hub]
+Stop server ~/Development/AI/Qwen4/llama.cpp/build/bin/llama-server  [PIDs: 37654]
 Free disk after:
 Filesystem      Size    Used   Avail Capacity iused ifree %iused  Mounted on
 /dev/disk3s5   460Gi   301Gi   131Gi    70%    4.2M  1.4G    0%   /System/Volumes/Data
