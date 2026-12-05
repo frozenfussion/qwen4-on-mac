@@ -109,3 +109,5 @@ Goal: run Unsloth's Qwen4-35B-A3B GGUF locally on a MacBook Pro (M3 Pro, 36 GB u
 - 17:39 Squashed into one commit so the unsanitized logs from the first commit never reach GitHub history.
 - 17:40 Faysal's GitHub device login done (gh, scopes repo). Created github.com/frozenfussion/qwen4-on-mac as PRIVATE and pushed commit e930eb2, so Faysal can read the README on GitHub first. Goes public only on his go.
 - 19:04 Faysal: README "looks good... you can make it go public". Repo switched to PUBLIC.
+- 19:04 First push after going public got a 403 "repository is disabled" (API said disabled=false). Retried after a few seconds, pushed fine. Looks like a short GitHub delay after the visibility change.
+- 19:20 Faysal: README browser line Safari -> Chrome. Changed and pushed. Teardown on hold: the blog thread needs the model running for screenshots.

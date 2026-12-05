@@ -112,7 +112,7 @@ Switches if you want them: `NO_MTP=1`, `NO_VISION=1`, `THINKING=off`, `PORT=...`
 
 ### 7. Chat in the browser
 
-Open http://127.0.0.1:9931 in Safari. That's it. llama-server ships its own chat page.
+Open http://127.0.0.1:9931 in Chrome (or any browser). That's it. llama-server ships its own chat page.
 
 ### 8. Chat in OpenCode
 
