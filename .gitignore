@@ -1,0 +1,8 @@
+models/
+llama.cpp/
+*.gguf
+*.gguf_file
+.DS_Store
+logs/tile-*.log
+tools/
+playground/

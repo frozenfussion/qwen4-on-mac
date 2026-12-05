@@ -1,0 +1,4 @@
+BEFORE: System-wide memory free percentage: 85%; total = 0.00M  used = 0.00M  free = 0.00M  (encrypted)
+AFTER LOAD: System-wide memory free percentage: 11%; swap total = 1024.00M  used = 383.94M  free = 640.06M  (encrypted)
+DURING: System-wide memory free percentage: 9%; swap total = 1024.00M  used = 383.94M  free = 640.06M  (encrypted)
+MTP: System-wide memory free percentage: 8%; swap total = 1024.00M  used = 698.06M  free = 325.94M  (encrypted)

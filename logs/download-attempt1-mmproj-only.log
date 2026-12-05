@@ -1,0 +1,3 @@
+=== download UD-Q4_K_XL started 16:40:04 MYT ===
+~/.local/share/uv/tools/huggingface-hub/lib/python3.12/site-packages/huggingface_hub/cli/download.py:158: UserWarning: Ignoring `--include` since filenames have been explicitly set.
+  warnings.warn("Ignoring `--include` since filenames have been explicitly set.")

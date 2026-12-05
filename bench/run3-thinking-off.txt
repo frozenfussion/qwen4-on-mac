@@ -1,0 +1,3 @@
+THINKING:  
+ANSWER: No, 1001 is not a prime number because it can be factored as 7 × 11 × 13.
+prompt 38 tok @ 90.4 tok/s | output 31 tok @ 45.0 tok/s | wall 1.1s | thinking=on

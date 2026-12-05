@@ -1,0 +1,9 @@
+=== download UD-Q4_K_XL started 16:48:10 MYT ===
+[32m✓ Downloaded[0m
+  path: ~/Development/AI/Qwen4/models/Qwen4-35B-A3B-GGUF/mmproj-F16.gguf
+Fetching 2 files:   0%|          | 0/2 [00:00<?, ?it/s]Fetching 2 files:  50%|█████     | 1/2 [16:36<16:36, 996.42s/it]Fetching 2 files: 100%|██████████| 2/2 [23:45<00:00, 662.46s/it]Fetching 2 files: 100%|██████████| 2/2 [23:45<00:00, 712.56s/it]
+[32m✓ Downloaded[0m
+  path: ~/Development/AI/Qwen4/models/Qwen4-35B-A3B-GGUF
+=== download ended 17:12:20 MYT exit 0 ===
+870M	models/Qwen4-35B-A3B-GGUF/mmproj-F16.gguf
+ 34G	models/Qwen4-35B-A3B-GGUF/UD-Q4_K_XL

@@ -1,0 +1,3 @@
+THINKING: 1001 = 7 × 11 × 13. Not prime.  Answer in one sentence. ...
+ANSWER: No, 1001 is not prime — it factors as 7 × 11 × 13.
+prompt 37 tok @ 84.9 tok/s | output 52 tok @ 40.7 tok/s | wall 1.7s | thinking=on

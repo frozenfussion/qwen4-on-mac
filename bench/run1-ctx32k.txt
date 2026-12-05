@@ -1,0 +1,10 @@
+THINKING:  
+ANSWER: A mixture-of-experts (MoE) model is an architecture that combines multiple specialized sub-networks ("experts"), each handling different parts of the input space, with a gating network that dynamically routes inputs to the most relevant experts. This allows the model to activate only a subset of its parameters for any given input, enabling it to scale to very large sizes while keeping computational costs manageable during inference.
+prompt 36 tok @ 40.7 tok/s | output 81 tok @ 29.8 tok/s | wall 3.6s | thinking=off
+THINKING: The classic CRT problem. Ball = $0.05, bat = $1.05.  Answer briefly. ...
+ANSWER: **5 cents.**
+
+If the ball were 10 cents, the bat would be 1.10, totaling 1.20. Instead: ball = $0.05, bat = $1.05, and $1.05 − $0.05 = $1.00 ✓ with a total of $1.10 ✓
+prompt 61 tok @ 111.9 tok/s | output 105 tok @ 30.4 tok/s | wall 4.0s | thinking=on
+prompt 51 tok @ 140.5 tok/s | output 240 tok @ 30.4 tok/s | wall 8.2s | thinking=off
+LONG PROMPT: prompt 4357 tok @ 493.0 tok/s | output 140 tok @ 30.3 tok/s

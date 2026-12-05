@@ -1,0 +1,1899 @@
+WARNING: This thread is configured to ask a human for approval. `codex exec` runs non-interactively and immediately rejects approval requests it receives.
+- To review requests yourself, run this turn from the TUI.
+- To change the thread's saved reviewer, pass `--config 'approvals_reviewer="auto_review"'` to `codex exec resume`.
+- To disable approval prompts for this and future turns, pass `--config 'approval_policy="never"'` to `codex exec resume`.
+OpenAI Codex v0.174.0
+--------
+workdir: ~/Development/AI/Qwen4
+model: gpt-6.2-astra
+provider: openai
+approval: on-request
+sandbox: workspace-write [workdir, /tmp, $TMPDIR]
+reasoning effort: high
+reasoning summaries: none
+session id: 01a2457f-fdbb-7e03-8b00-ec1bf2052d1a
+--------
+user
+Fix every finding F1 to F10 in logs/opus-1-review.md, using the exact fixes it gives. For F2: add a --global flag; default teardown removes only repo-local items + the Qwen4 HF cache; --global adds the 4 OpenCode dirs and the hf uv tool, with the dry-run warning line. For F5: do NOT edit logs; instead add scripts/sanitize-logs.sh that replaces the user's $HOME path with ~ in logs/*.log and logs/*.md and bench/* (dry run by default, --yes applies). For F7 and F8 you may not start servers; just make the code changes and mark them 'untested' in your log. Same Codex working rules as the spec. Append a 'Fix round 1' section with a findings table (ID | fixed? | how checked) to logs/codex-scripts.md. Do not commit.
+codex
+I’ll read the review against the current scripts, apply each finding, and record which fixes I verified. F7 and F8 will stay marked untested as requested.
+exec
+/bin/bash -lc 'cat scripts/*.sh' in ~/Development/AI/Qwen4
+ succeeded in 0ms:
+#!/bin/bash
+# Clone llama.cpp master and build it with Metal (on by default on Apple Silicon).
+set -euo pipefail
+cd "$(dirname "$0")/.."
+# Xcode 26.2 is active but the Command Line Tools ship the macOS 27.2 SDK; mixing them breaks the linker.
+# Use the Command Line Tools toolchain for this build only (no system change).
+export DEVELOPER_DIR=/Library/Developer/CommandLineTools
+echo "=== llama.cpp build started $(date '+%H:%M:%S MYT') ==="
+if [ ! -d llama.cpp ]; then git clone --depth 1 https://github.com/ggml-org/llama.cpp; fi
+cd llama.cpp
+rm -rf build
+git log -1 --format='commit %h  %cd  %s'
+cmake -B build -DBUILD_SHARED_LIBS=OFF -DGGML_METAL=ON -DLLAMA_CURL=ON -DCMAKE_BUILD_TYPE=Release
+cmake --build build --config Release -j "$(sysctl -n hw.ncpu)" --target llama-server llama-cli llama-bench llama-gguf-split
+echo "=== build ended $(date '+%H:%M:%S MYT') exit 0 ==="
+ls -la build/bin
+./build/bin/llama-server --version
+#!/bin/bash
+# Open the local model in OpenCode, with playground as its working directory.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+port=${PORT:-9931}
+if [[ ! $port =~ ^[0-9]+$ ]]; then
+  echo 'PORT must be a numeric TCP port.' >&2
+  exit 1
+fi
+api="http://127.0.0.1:$port/v1"
+if ! curl --noproxy '*' -fsS --max-time 5 "$api/models" >/dev/null; then
+  printf 'No server answered at %s/models. Run PORT=%q scripts/start-server.sh.\n' "$api" "$port" >&2
+  exit 1
+fi
+client=$PWD/tools/node_modules/.bin/opencode
+if [[ ! -x $client ]]; then
+  client=opencode
+  if ! command -v opencode >/dev/null; then
+    echo 'OpenCode is missing. Run scripts/install-tools.sh.' >&2
+    exit 1
+  fi
+fi
+export OPENCODE_CONFIG="$PWD/config/opencode.json"
+if [[ $port != 9931 ]]; then
+  export OPENCODE_CONFIG_CONTENT="{\"provider\":{\"llama.cpp\":{\"options\":{\"baseURL\":\"$api\"}}}}"
+fi
+mkdir -p playground
+cd playground
+exec "$client" "$@"
+#!/bin/bash
+# Download Unsloth's Qwen4-35B-A3B UD-Q4_K_XL (2 shards, ~36 GB) plus the vision projector.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+export PATH="$HOME/.local/bin:$PATH"
+# The Xet transfer backend stalled on this Mac (150 KB in a minute). Plain HTTPS did ~25 MB/s, so turn Xet off.
+export HF_HUB_DISABLE_XET=1
+QUANT="${1:-UD-Q4_K_XL}"
+echo "=== download $QUANT started $(date '+%H:%M:%S MYT') ==="
+# Two separate calls: a second name after --include is read as a filename and the pattern is ignored.
+hf download unsloth/Qwen4-35B-A3B-GGUF mmproj-F16.gguf --local-dir models/Qwen4-35B-A3B-GGUF || exit 1
+rc=0
+hf download unsloth/Qwen4-35B-A3B-GGUF --include "$QUANT/*" --local-dir models/Qwen4-35B-A3B-GGUF || rc=$?
+echo "=== download ended $(date '+%H:%M:%S MYT') exit $rc ==="
+du -sh models/Qwen4-35B-A3B-GGUF/* || true
+exit "$rc"
+#!/bin/bash
+# Install the Hugging Face CLI in uv's user tool environment and OpenCode in tools/.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+export PATH="$HOME/.local/bin:$PATH"
+
+missing=0
+for tool in uv npm cmake git; do
+  if ! command -v "$tool" >/dev/null; then
+    case $tool in
+      uv) hint="Install uv from docs.astral.sh/uv/getting-started/installation/." ;;
+      npm) hint="Install Node.js with npm from nodejs.org." ;;
+      cmake) hint="Install CMake from cmake.org/download and add cmake to PATH." ;;
+      git) hint="Install Apple's Command Line Tools with xcode-select --install." ;;
+    esac
+    printf 'Missing %s. %s\n' "$tool" "$hint" >&2
+    missing=1
+  fi
+done
+if (( missing )); then exit 1; fi
+
+if ! command -v hf >/dev/null; then
+  uv tool install 'huggingface_hub[hf_xet]'
+fi
+npm install --prefix tools opencode-ai@1.19.6
+#!/bin/bash
+# Prints memory pressure, swap and the biggest memory users every 5 seconds.
+set -uo pipefail  # Keep sampling if an individual reading fails.
+cd "$(dirname "$0")/.." || exit 1
+while true; do
+  clear
+  date "+%H:%M:%S MYT"
+  echo
+  memory_pressure | grep -E "System-wide memory free percentage"
+  sysctl -n vm.swapusage | sed 's/^/swap: /'
+  echo
+  top -l 1 -o mem -n 5 -stats pid,command,mem,cpu | tail -6
+  sleep 5
+done
+#!/bin/bash
+# Serve the local GGUF in the foreground with the settings used in run 2.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+server=llama.cpp/build/bin/llama-server
+models=models/Qwen4-35B-A3B-GGUF
+quant=${QUANT:-UD-Q4_K_XL}
+port=${PORT:-9931}
+projector=$models/mmproj-F16.gguf
+
+if [[ ! -f $server || ! -x $server ]]; then
+  echo "Missing executable $server. Run scripts/build-llama.sh." >&2
+  exit 1
+fi
+shopt -s nullglob
+shards=("$models/$quant/"*-00001-of-*.gguf)
+if [[ ${#shards[@]} != 1 || ! -f ${shards[0]:-} ]]; then
+  printf 'Expected one first model shard in %s/%s. Run scripts/download-model.sh %q.\n' "$models" "$quant" "$quant" >&2
+  exit 1
+fi
+args=(-m "${shards[0]}")
+if [[ ${NO_VISION:-0} != 1 ]]; then
+  if [[ ! -f $projector ]]; then
+    printf 'Missing %s. Run scripts/download-model.sh %q.\n' "$projector" "$quant" >&2
+    exit 1
+  fi
+  args+=(--mmproj "$projector")
+fi
+args+=(--load-mode mmap --lazy-mode on -ot per_layer_token_embd=CPU
+       -c "${CTX:-32768}" --alias qwen4-35b-a3b --host 127.0.0.1 --port "$port")
+if [[ ${THINKING:-on} == off ]]; then
+  args+=(--reasoning off --temp 0.7 --top-p 0.8 --presence-penalty 1.5)
+else
+  args+=(--temp 1.0 --top-p 0.95 --top-k 20 --min-p 0.0)
+fi
+if [[ ${NO_MTP:-0} != 1 ]]; then
+  args+=(--spec-type draft-mtp --spec-draft-n-max 2)
+fi
+
+printf 'Web chat: http://127.0.0.1:%s/\n' "$port"
+printf '%q ' "$server" "${args[@]}"
+printf '\n'
+exec "$server" "${args[@]}"
+#!/bin/bash
+# Preview project cleanup, or stop the local server and remove the listed items with --yes.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+apply=0
+logout=0
+for option in "$@"; do
+  case $option in
+    --yes) apply=1 ;;
+    --logout) logout=1 ;;
+    *) echo "Usage: $0 [--yes] [--logout]" >&2; exit 2 ;;
+  esac
+done
+
+fail() { echo "$*" >&2; exit 1; }
+repo=$(pwd -P)
+[[ ${HOME:-} == /* && -d $HOME ]] || fail 'HOME must be an existing absolute directory.'
+user_home=$(cd "$HOME" && pwd -P)
+[[ $user_home != / && $repo != / && $repo != "$user_home" ]] || fail 'Unsafe project or home directory.'
+export PATH="$HOME/.local/bin:$PATH"
+
+hf_cache="$user_home/.cache/huggingface/hub"
+hf_model=models--unsloth--Qwen4-35B-A3B-GGUF
+targets=("$repo/llama.cpp" "$repo/models" "$repo/tools" "$repo/playground"
+         "$user_home/.config/opencode" "$user_home/.local/share/opencode"
+         "$user_home/.cache/opencode" "$user_home/.local/state/opencode"
+         "$hf_cache/$hf_model" "$hf_cache/.locks/$hf_model")
+
+# Only the literal targets above may reach rm. A link at the leaf can be
+# unlinked safely, but a link higher up could redirect removal elsewhere.
+check_target() {
+  local path=$1 parent
+  [[ $path == /* && $path != / && $path != "$user_home" &&
+     $user_home != "$path/"* && $path != "$repo" && $repo != "$path/"* ]] ||
+    fail "Unsafe cleanup path: $path"
+  parent=${path%/*}
+  while [[ $parent != "$repo" && $parent != "$user_home" ]]; do
+    [[ -n $parent && ! -L $parent ]] || fail "Unsafe parent of $path: $parent"
+    parent=${parent%/*}
+  done
+}
+
+size_of() {
+  if [[ -e $1 || -L $1 ]]; then
+    du -sh "$1" | awk '{print $1}'
+  else
+    printf '0 (absent)'
+  fi
+}
+
+server="$repo/llama.cpp/build/bin/llama-server"
+server_pids() {
+  local records status=0 record
+  [[ -f $server ]] || return 0
+  # Match the executable mapped by the process, including older launches
+  # without a PID file. Other checkouts may have the same process name.
+  records=$(lsof -nP -a -c '/^llama-server$/' -d txt -Fp "$server" 2>&1) || status=$?
+  [[ $status == 1 && -z $records ]] && return 0  # lsof found no matches
+  if (( status != 0 )); then echo "$records" >&2; return 1; fi
+  while IFS= read -r record; do
+    [[ $record == ftxt ]] && continue
+    [[ $record =~ ^p([1-9][0-9]*)$ ]] || { echo "$record" >&2; return 1; }
+    printf '%s\n' "${BASH_REMATCH[1]}"
+  done <<< "$records"
+}
+
+if (( apply )); then echo 'Applying teardown.'; else echo 'Dry run. Pass --yes to apply.'; fi
+echo 'Free disk before:'
+df -h "$repo"
+for path in "${targets[@]}"; do
+  check_target "$path"
+  size=$(size_of "$path")
+  printf 'Remove %s  [%s]\n' "$path" "$size"
+done
+
+uv_dir=${UV_TOOL_DIR:-${XDG_DATA_HOME:-$user_home/.local/share}/uv/tools}
+if command -v uv >/dev/null; then uv_dir=$(uv tool dir); fi
+hf_tool="$uv_dir/huggingface-hub"
+size=$(size_of "$hf_tool")
+if (( logout )); then echo 'Run hf auth logout'; fi
+printf 'Run uv tool uninstall huggingface-hub  [%s at %s]\n' "$size" "$hf_tool"
+
+if [[ -L $repo/llama.cpp || -L $repo/llama.cpp/build || -L $repo/llama.cpp/build/bin || -L $server ]]; then
+  fail "Cannot verify server ownership through a symlink: $server"
+fi
+if pids=$(server_pids); then
+  printf 'Stop server %s  [PIDs: %s]\n' "$server" "${pids:-none}"
+elif (( apply )); then
+  fail 'Cannot identify the project server safely.'
+else
+  echo "Would check for and stop $server (process inspection unavailable)."
+fi
+
+if (( apply )); then
+  if [[ -n $pids ]]; then
+    while IFS= read -r pid; do
+      current=$(server_pids)
+      if grep -Fxq "$pid" <<< "$current"; then kill -TERM "$pid"; fi
+    done <<< "$pids"
+    for ((i=0; i<10; i++)); do
+      current=$(server_pids)
+      [[ -z $current ]] && break
+      sleep 1
+    done
+    current=$(server_pids)
+    [[ -z $current ]] || fail 'Project server is still running. Cleanup stopped.'
+  fi
+  if (( logout )); then hf auth logout; fi
+  if [[ -d $hf_tool ]]; then uv tool uninstall huggingface-hub; fi
+  for path in "${targets[@]}"; do
+    check_target "$path"
+    rm -rf -- "$path"
+  done
+fi
+echo 'Free disk after:'
+df -h "$repo"
+
+exec
+/bin/bash -lc 'cat specs/2026-12-05-scripts-spec.md logs/codex-scripts.md' in ~/Development/AI/Qwen4
+ succeeded in 0ms:
+# Spec: user-facing scripts for qwen4-on-mac (2026-12-05)
+
+## Why
+The repo is a public how-to for running Unsloth's Qwen4-35B-A3B GGUF on an Apple Silicon Mac with llama.cpp and chatting through the llama-server web UI and OpenCode. The working commands are proven (see LOG.md and scripts/serve-test.sh). Readers need a few clean scripts that repeat exactly what worked, and a teardown that removes everything.
+
+## Already exists (keep, may lightly tidy, do not change behaviour)
+- scripts/build-llama.sh: shallow clone of llama.cpp master, Metal build. Uses DEVELOPER_DIR=/Library/Developer/CommandLineTools (needed on this Mac: Xcode 26.2 linker vs macOS 27.2 SDK). 
+- scripts/download-model.sh: hf download with HF_HUB_DISABLE_XET=1, two separate calls (mmproj, then quant folder).
+- scripts/quick-test.py, scripts/monitor.sh, config/opencode.json.
+
+## Requirements
+1. scripts/start-server.sh: starts llama-server in the foreground with the proven flags:
+   `-m <shard 1> --mmproj <mmproj-F16> --load-mode mmap --lazy-mode on -ot per_layer_token_embd=CPU -c $CTX --alias qwen4-35b-a3b --host 127.0.0.1 --port $PORT --temp 1.0 --top-p 0.95 --top-k 20 --min-p 0.0 --spec-type draft-mtp --spec-draft-n-max 2`.
+   Env overrides: QUANT (default UD-Q4_K_XL; finds the -00001-of-* shard in models/Qwen4-35B-A3B-GGUF/$QUANT), CTX (default 32768), PORT (default 9931), NO_MTP=1 drops the two --spec flags, NO_VISION=1 drops --mmproj, THINKING=off adds `--reasoning off --temp 0.7 --top-p 0.8 --presence-penalty 1.5` instead of the thinking sampling values. Clear error if the binary or model is missing, telling the user which script to run. Prints the URL of the web chat.
+2. scripts/chat.sh: runs OpenCode from tools/node_modules/.bin/opencode (or `opencode` on PATH if the local one is missing) with OPENCODE_CONFIG pointing at config/opencode.json, working dir playground/ (created if missing). Checks the server answers on http://127.0.0.1:${PORT:-9931}/v1/models first and says to run start-server.sh if not.
+3. scripts/install-tools.sh: installs the helpers locally, nothing global: `uv tool install 'huggingface_hub[hf_xet]'` (if `hf` missing) and `npm install --prefix tools opencode-ai@1.19.6`. Checks uv, npm, cmake, git exist and says how to get them if not. Does not use brew install (it upgrades shared packages).
+4. scripts/teardown.sh: removes everything this project added. DRY RUN by default (prints what it would delete and the size of each); `--yes` actually deletes. Items: Qwen4-local folders llama.cpp/, models/, tools/, playground/; OpenCode's ~/.config/opencode, ~/.local/share/opencode, ~/.cache/opencode, ~/.local/state/opencode; `uv tool uninstall huggingface-hub`; any HF cache for unsloth/Qwen4-35B-A3B-GGUF under ~/.cache/huggingface/hub. Stops a running llama-server started from this folder first. Optional `--logout` also runs `hf auth logout` and `gh auth logout` is NOT touched. Never deletes LOG.md, logs/, bench/, scripts/, config/, specs/, README.md, .git. Never uses sudo. Uses `rm -rf` only on exact, absolute, checked paths (refuse empty or "/" or $HOME). Prints free disk before and after.
+5. All scripts: `#!/bin/bash`, `set -euo pipefail` where safe, `cd "$(dirname "$0")/.."`, short header comment, work from any current directory, no hard-coded /Users/<name> paths, shellcheck-clean.
+6. Remove scripts/serve-test.sh once start-server.sh covers it (keep its run logs).
+
+## Must not change
+config/opencode.json values, LOG.md, logs/, bench/, installed.md, the working flags above.
+
+## Codex working rules
+Only edit files inside this repo. No sudo, no installs, no network, do not run the scripts that delete or download (teardown with --yes, download-model.sh, build-llama.sh). You MAY run `bash -n` and `shellcheck` if present, and teardown.sh in dry-run mode, and start-server.sh with a missing-model QUANT to check the error. Do not commit. Write a short factual log to logs/codex-scripts.md with what you changed and real check results, ending with a table of the requirements 1-6 and PASS/FAIL.
+
+## Acceptance
+- `bash -n` passes on every script; shellcheck clean if available.
+- `./scripts/teardown.sh` (dry run) lists all items with sizes and deletes nothing.
+- `QUANT=NOPE ./scripts/start-server.sh` exits non-zero with a helpful message.
+- start-server.sh run as-is produces exactly the proven flag set (echo the command before exec).
+
+## Out of scope
+README (written separately), the blog, GitHub publishing.
+# User-facing scripts, 2026-12-05
+
+Added four executable scripts for starting the server, chatting in OpenCode, installing helpers and previewing or applying teardown. Retired `serve-test.sh` and kept both server run logs. Updated shell error handling in the build and download helpers and made the monitor enter the repo before sampling.
+
+Ran the missing-model check and teardown preview from outside the repo. The preview identified the running project server (PID 33674), listed sizes including 35G for models and 930M for tools, and reported 134 GiB available before and after. A dry run with `--logout` listed the logout action. All 11 cleanup paths had the same inodes or remained absent after that preview.
+
+ShellCheck was unavailable. Verification used syntax checks, source inspection and the permitted dry runs. No install, network request, build, download, server launch, destructive teardown or commit was performed.
+
+| Requirement | Verification | Result |
+|---|---|---|
+| 1. Start server | All 30 default argument tokens matched the spec in order by static comparison. Checked the override branches and command echo. `QUANT=NOPE` exited 1 and named `scripts/download-model.sh NOPE`. | PASS |
+| 2. Chat | Inspected the models endpoint check, local executable and PATH fallback, config path and playground working directory. A custom port also overrides the provider URL at runtime. | PASS |
+| 3. Install helpers | Inspected all four prerequisite checks, the conditional uv install and the project-local npm install pinned to OpenCode 1.19.6. | PASS |
+| 4. Teardown | Both previews exited 0. Checked the exact target list, sizes, process match and free disk output. Inspected the guarded deletion, uninstall and logout branches. | PASS |
+| 5. Shell conventions | `/bin/bash -n` passed for all seven shell scripts and the Terminal launcher. All four new scripts are executable. | PASS |
+| 6. Retire test launcher | Confirmed `scripts/serve-test.sh` was removed and both tracked server run logs were present and unchanged. | PASS |
+
+exec
+/bin/bash -lc 'cat logs/opus-1-review.md' in ~/Development/AI/Qwen4
+ succeeded in 0ms:
+# Opus review 1: scripts spec (2026-12-05)
+
+**Verdict: APPROVE WITH FIXES.** F1 and F2 must be fixed before the repo goes public. Everything else can wait.
+
+## What I checked myself (not just Codex's word)
+- `bash -n` passes on all 7 scripts. ShellCheck is not installed, so "shellcheck-clean" is **unverified**.
+- **start-server.sh**: I ran it in a sandbox copy with a stub `llama-server` that only echoes its arguments. With no overrides it produces exactly the proven 30 tokens, in the proven order. The echoed command matches what the binary receives. `THINKING=off NO_MTP=1 NO_VISION=1` gives the expected set. `QUANT=NOPE` exits 1 with a hint to run download-model.sh.
+- **teardown.sh**: I ran a dry run and a real `--yes --logout` in a sandbox, with a fake HOME, stub `uv`/`hf`, and spaces in both the repo and HOME paths, starting from `/`. The dry run deleted nothing. `--yes` removed only the 10 listed targets. It kept LOG.md, logs/, config/, scripts/ and an unrelated `models--other` entry in the HF cache.
+- **teardown.sh other safety points:** it never uses sudo; the target list is literal, so there are no glob surprises; `rm -rf --` runs only on checked paths, with parent-symlink checks; it refuses `/`, `$HOME` and the repo itself.
+- **Process kill:** it matches with `lsof -c ^llama-server$ -d txt` against this repo's exact binary path, re-checks before each `kill -TERM`, and stops if the server is still alive. It fails closed. Good.
+- **No `/Users/<name>` paths in scripts/ or config/.** I found no tokens or keys in the tracked files or the logs.
+
+## Findings
+| ID | Sev | file:line | Problem | Exact fix |
+|---|---|---|---|---|
+| F1 | **High** | scripts/teardown.sh:4,17 | The script never checks that `$repo` is this project. **Reproduced:** invoked through a symlink in another folder (`otherproj/bin/teardown`), it set out to remove `otherproj/models` (my sandbox repro was a dry run). The same thing happens if a reader copies the script into another project's `scripts/`, or links it into `/usr/local/bin` (it would then target `/usr/local/{llama.cpp,models,tools,playground}`). | After line 17, add: `[[ -f $repo/scripts/teardown.sh && -f $repo/config/opencode.json && -f $repo/scripts/start-server.sh ]] \|\| fail "Not the qwen4-on-mac folder: $repo"`. Also resolve the script's real location: `cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.."` (macOS 12.3+ has `readlink -f`). |
+| F2 | **High** (public readers) | scripts/teardown.sh:26-27 | It deletes the **global** `~/.config/opencode` and `~/.local/share/opencode` unconditionally. A reader who already uses OpenCode loses their config, session history and `auth.json` (API keys). Same problem with `uv tool uninstall huggingface-hub` for a reader who had `hf` before. This follows the spec, but the spec is wrong for other Macs. | Move the 4 OpenCode dirs and the hf uninstall behind a separate `--global` flag, and add a warning line in the dry run: "These are shared with any other OpenCode/hf use on this Mac". Default teardown then removes only repo-local items plus the Qwen4 HF cache. |
+| F3 | Med | scripts/build-llama.sh:7 | `DEVELOPER_DIR=/Library/Developer/CommandLineTools` is forced on every Mac. On a Mac without the CLT (Xcode only), the build breaks. | `if [[ -d /Library/Developer/CommandLineTools/SDKs ]]; then export DEVELOPER_DIR=/Library/Developer/CommandLineTools; fi`, and keep the comment explaining why. |
+| F4 | Med | scripts/teardown.sh:109 | `hf auth logout` under `set -e`: if `hf` is missing or logout returns non-zero, the script aborts after stopping the server but **before** removing anything. The result is a half-finished teardown. | `if (( logout )); then if command -v hf >/dev/null; then hf auth logout \|\| echo 'hf logout failed, continuing' >&2; fi; fi` |
+| F5 | Med | logs/*.log (codex-1-run.log:7 etc., build-llama-attempt1-failed.log:19, download-attempt1-mmproj-only.log:2) | Absolute paths `~/...` in logs that will be published. They leak the macOS username, not secrets. The 2.3k-line run log also repeats LOG.md in full. | Before publishing: `sed -i '' "s#$HOME#~#g" logs/*.log logs/*.md`, or leave codex-1-run.log out of the repo. |
+| F6 | Low | scripts/teardown.sh:23 | It ignores `HF_HOME`/`HF_HUB_CACHE`, so a reader with a custom cache keeps the model. | `hf_cache=${HF_HUB_CACHE:-${HF_HOME:-$user_home/.cache/huggingface}/hub}`. Keep check_target on it. |
+| F7 | Low | scripts/start-server.sh:33 | `THINKING=off` drops `--top-k 20 --min-p 0.0`, so llama.cpp falls back to its own defaults (top-k 40, min-p 0.05). Spec-conform, but Qwen's non-thinking settings also use top-k 20 and min-p 0. Any value other than exactly `off` silently means "on". `--reasoning off` is not proven in LOG.md (only that `--reasoning` exists). | Add `--top-k 20 --min-p 0.0` to the off branch. Reject THINKING values other than on/off. Test `--reasoning off` once and log it. |
+| F8 | Low | scripts/chat.sh:25-27 | `OPENCODE_CONFIG_CONTENT` for a non-default PORT is extra to the spec, and nobody has tested that OpenCode merges it with OPENCODE_CONFIG. | Test it once with `PORT=9932`, or drop it and print "edit config/opencode.json baseURL". |
+| F9 | Low | scripts/start-server.sh:9,31 | PORT and CTX are not validated. chat.sh validates PORT. | Copy chat.sh's `^[0-9]+$` check for both. |
+| F10 | Nit | build-llama.sh:8,15, download-model.sh:9,14 | The "MYT" label is hard-coded, so it is wrong on other Macs. The clone is unpinned master, while the proven build is 0a06981. | Use `date '+%H:%M:%S %Z'`. Optionally add `LLAMA_REF=${LLAMA_REF:-}` to check out the proven commit. |
+
+## Are Codex's PASS claims supported?
+- **Req 1 and Req 6:** yes. I confirmed both by running the scripts.
+- **Req 2 and Req 3:** Codex only inspected these. The code matches the spec, but nothing was run, and F8 is untested.
+- **Req 4:** passes as written in the spec, but F1 and F2 are real safety gaps for a public script.
+- **Req 5:** overstated. "shellcheck-clean" was not verified because ShellCheck was not installed. Codex's own log says so, but it still marks PASS.
+
+exec
+/bin/bash -lc 'cat config/opencode.json scripts/quick-test.py; ls -la scripts' in ~/Development/AI/Qwen4
+ succeeded in 0ms:
+{
+  "$schema": "https://opencode.ai/config.json",
+  "provider": {
+    "llama.cpp": {
+      "npm": "@ai-sdk/openai-compatible",
+      "name": "llama-server (local)",
+      "options": {
+        "baseURL": "http://127.0.0.1:9931/v1"
+      },
+      "models": {
+        "qwen4-35b-a3b": {
+          "name": "Qwen4 35B-A3B UD-Q4_K_XL (local)",
+          "limit": {
+            "context": 65536,
+            "output": 16384
+          }
+        }
+      }
+    }
+  },
+  "model": "llama.cpp/qwen4-35b-a3b",
+  "small_model": "llama.cpp/qwen4-35b-a3b",
+  "autoupdate": false,
+  "share": "disabled"
+}
+#!/usr/bin/env python3
+"""Send one chat request to the local llama-server and print the answer + speed."""
+import json, sys, time, urllib.request
+prompt = sys.argv[1] if len(sys.argv) > 1 else "In two sentences, what is a mixture-of-experts model?"
+think = (sys.argv[2] if len(sys.argv) > 2 else "on") != "off"
+body = {"model": "qwen4-35b-a3b", "messages": [{"role": "user", "content": prompt}], "max_tokens": 4096}
+if not think:
+    body.update({"chat_template_kwargs": {"enable_thinking": False}, "temperature": 0.7, "top_p": 0.8, "presence_penalty": 1.5})
+t = time.time()
+req = urllib.request.Request("http://127.0.0.1:9931/v1/chat/completions", json.dumps(body).encode(), {"Content-Type": "application/json"})
+r = json.load(urllib.request.urlopen(req, timeout=900))
+m = r["choices"][0]["message"]; tm = r.get("timings", {})
+print("THINKING:", (m.get("reasoning_content") or "")[:400].replace("\n", " "), "..." if m.get("reasoning_content") else "")
+print("ANSWER:", m.get("content"))
+print(f"prompt {tm.get('prompt_n')} tok @ {tm.get('prompt_per_second', 0):.1f} tok/s | output {tm.get('predicted_n')} tok @ {tm.get('predicted_per_second', 0):.1f} tok/s | wall {time.time()-t:.1f}s | thinking={'on' if think else 'off'}")
+total 64
+drwxr-xr-x@ 10 user  staff   320 Dec  5 17:20 .
+drwxr-xr-x  17 user  staff   544 Dec  5 17:18 ..
+-rwxr-xr-x@  1 user  staff   931 Dec  5 17:21 build-llama.sh
+-rwxr-xr-x@  1 user  staff   924 Dec  5 17:20 chat.sh
+-rwxr-xr-x@  1 user  staff   845 Dec  5 17:21 download-model.sh
+-rwxr-xr-x@  1 user  staff   845 Dec  5 17:20 install-tools.sh
+-rwxr-xr-x@  1 user  staff   434 Dec  5 17:21 monitor.sh
+-rwxr-xr-x@  1 user  staff  1226 Dec  5 17:15 quick-test.py
+-rwxr-xr-x@  1 user  staff  1431 Dec  5 17:20 start-server.sh
+-rwxr-xr-x@  1 user  staff  4084 Dec  5 17:22 teardown.sh
+
+exec
+/bin/bash -lc "git status --short --branch; rg --files --hidden -g '"'!.git'"' -g 'AGENTS.md'" in ~/Development/AI/Qwen4
+ exited 1 in 0ms:
+## main
+ M LOG.md
+ M scripts/build-llama.sh
+ M scripts/download-model.sh
+ M scripts/monitor.sh
+ D scripts/serve-test.sh
+?? logs/codex-1-run.log
+?? logs/codex-2-run.log
+?? logs/codex-scripts.md
+?? logs/opus-1-review.md
+?? scripts/chat.sh
+?? scripts/install-tools.sh
+?? scripts/start-server.sh
+?? scripts/teardown.sh
+?? specs/
+
+exec
+/bin/bash -lc 'ls -ld logs bench; ls -la bench; command -v shellcheck; command -v perl; command -v readlink; command -v python3' in ~/Development/AI/Qwen4
+ succeeded in 0ms:
+drwxr-xr-x@  5 user  staff  160 Dec  5 17:16 bench
+drwxr-xr-x@ 20 user  staff  640 Dec  5 17:32 logs
+total 24
+drwxr-xr-x@  5 user  staff   160 Dec  5 17:16 .
+drwxr-xr-x  17 user  staff   544 Dec  5 17:18 ..
+-rw-r--r--@  1 user  staff   451 Dec  5 17:17 memory-notes.txt
+-rw-r--r--@  1 user  staff  1046 Dec  5 17:16 run1-ctx32k.txt
+-rw-r--r--@  1 user  staff   167 Dec  5 17:17 run2-mtp.txt
+/usr/bin/perl
+/usr/bin/readlink
+/usr/local/bin/python3
+
+exec
+/bin/bash -lc "git -C llama.cpp rev-parse --verify '0a06981"'^{commit}'"'; git -C llama.cpp rev-parse --is-shallow-repository" in ~/Development/AI/Qwen4
+ succeeded in 0ms:
+0a069810e605f3d5486bfea489164dba46647614
+true
+
+codex
+I’ll keep `--logout` independent of `--global` and gate the four OpenCode directories and uv uninstall behind `--global`. For F8, I’ll use the review’s config-message option. For F10, I’ll include the optional `LLAMA_REF` so the recorded build can be selected explicitly.
+apply patch
+patch: completed
+~/Development/AI/Qwen4/scripts/teardown.sh
+diff --git a/scripts/teardown.sh b/scripts/teardown.sh
+index 721111bef379d09592dc368819c0c67e30714d78..e0bb1aefe1ec3614f43e105ea07524abbdd79b50
+--- a/scripts/teardown.sh
++++ b/scripts/teardown.sh
+@@ -1,31 +1,43 @@
+ #!/bin/bash
+ # Preview project cleanup, or stop the local server and remove the listed items with --yes.
+ set -euo pipefail
+-cd "$(dirname "$0")/.."
++script=$(readlink -f "${BASH_SOURCE[0]}")
++cd "$(dirname "$script")/.."
+ 
+ apply=0
++global=0
+ logout=0
+ for option in "$@"; do
+   case $option in
+     --yes) apply=1 ;;
++    --global) global=1 ;;
+     --logout) logout=1 ;;
+-    *) echo "Usage: $0 [--yes] [--logout]" >&2; exit 2 ;;
++    *) echo "Usage: $0 [--yes] [--global] [--logout]" >&2; exit 2 ;;
+   esac
+ done
+ 
+ fail() { echo "$*" >&2; exit 1; }
+ repo=$(pwd -P)
++[[ -f $repo/scripts/teardown.sh && -f $repo/config/opencode.json && -f $repo/scripts/start-server.sh ]] ||
++  fail "Not the qwen4-on-mac folder: $repo"
+ [[ ${HOME:-} == /* && -d $HOME ]] || fail 'HOME must be an existing absolute directory.'
+ user_home=$(cd "$HOME" && pwd -P)
+ [[ $user_home != / && $repo != / && $repo != "$user_home" ]] || fail 'Unsafe project or home directory.'
+ export PATH="$HOME/.local/bin:$PATH"
+ 
+-hf_cache="$user_home/.cache/huggingface/hub"
++hf_cache=${HF_HUB_CACHE:-${HF_HOME:-$user_home/.cache/huggingface}/hub}
++# Normalize separators before comparing paths. Refuse traversal and root caches.
++while [[ $hf_cache == *//* ]]; do hf_cache=${hf_cache//\/\//\/}; done
++hf_cache=${hf_cache%/}
++[[ $hf_cache == /* && $hf_cache/ != */../* && $hf_cache/ != */./* ]] ||
++  fail "Unsafe Hugging Face cache path: $hf_cache"
+ hf_model=models--unsloth--Qwen4-35B-A3B-GGUF
+ targets=("$repo/llama.cpp" "$repo/models" "$repo/tools" "$repo/playground"
+-         "$user_home/.config/opencode" "$user_home/.local/share/opencode"
+-         "$user_home/.cache/opencode" "$user_home/.local/state/opencode"
+          "$hf_cache/$hf_model" "$hf_cache/.locks/$hf_model")
++if (( global )); then
++  targets+=("$user_home/.config/opencode" "$user_home/.local/share/opencode"
++            "$user_home/.cache/opencode" "$user_home/.local/state/opencode")
++fi
+ 
+ # Only the literal targets above may reach rm. A link at the leaf can be
+ # unlinked safely, but a link higher up could redirect removal elsewhere.
+@@ -35,8 +47,8 @@
+      $user_home != "$path/"* && $path != "$repo" && $repo != "$path/"* ]] ||
+     fail "Unsafe cleanup path: $path"
+   parent=${path%/*}
+-  while [[ $parent != "$repo" && $parent != "$user_home" ]]; do
+-    [[ -n $parent && ! -L $parent ]] || fail "Unsafe parent of $path: $parent"
++  while [[ -n $parent && $parent != "$repo" && $parent != "$user_home" ]]; do
++    [[ ! -L $parent ]] || fail "Unsafe parent of $path: $parent"
+     parent=${parent%/*}
+   done
+ }
+@@ -66,6 +78,7 @@
+ }
+ 
+ if (( apply )); then echo 'Applying teardown.'; else echo 'Dry run. Pass --yes to apply.'; fi
++if (( global )); then echo 'These are shared with any other OpenCode/hf use on this Mac'; fi
+ echo 'Free disk before:'
+ df -h "$repo"
+ for path in "${targets[@]}"; do
+@@ -74,12 +87,14 @@
+   printf 'Remove %s  [%s]\n' "$path" "$size"
+ done
+ 
+-uv_dir=${UV_TOOL_DIR:-${XDG_DATA_HOME:-$user_home/.local/share}/uv/tools}
+-if command -v uv >/dev/null; then uv_dir=$(uv tool dir); fi
+-hf_tool="$uv_dir/huggingface-hub"
+-size=$(size_of "$hf_tool")
+ if (( logout )); then echo 'Run hf auth logout'; fi
+-printf 'Run uv tool uninstall huggingface-hub  [%s at %s]\n' "$size" "$hf_tool"
++if (( global )); then
++  uv_dir=${UV_TOOL_DIR:-${XDG_DATA_HOME:-$user_home/.local/share}/uv/tools}
++  if command -v uv >/dev/null; then uv_dir=$(uv tool dir); fi
++  hf_tool="$uv_dir/huggingface-hub"
++  size=$(size_of "$hf_tool")
++  printf 'Run uv tool uninstall huggingface-hub  [%s at %s]\n' "$size" "$hf_tool"
++fi
+ 
+ if [[ -L $repo/llama.cpp || -L $repo/llama.cpp/build || -L $repo/llama.cpp/build/bin || -L $server ]]; then
+   fail "Cannot verify server ownership through a symlink: $server"
+@@ -106,8 +121,10 @@
+     current=$(server_pids)
+     [[ -z $current ]] || fail 'Project server is still running. Cleanup stopped.'
+   fi
+-  if (( logout )); then hf auth logout; fi
+-  if [[ -d $hf_tool ]]; then uv tool uninstall huggingface-hub; fi
++  if (( logout )) && command -v hf >/dev/null; then
++    hf auth logout || echo 'hf logout failed, continuing' >&2
++  fi
++  if (( global )) && [[ -d $hf_tool ]]; then uv tool uninstall huggingface-hub; fi
+   for path in "${targets[@]}"; do
+     check_target "$path"
+     rm -rf -- "$path"
+
+apply patch
+patch: completed
+~/Development/AI/Qwen4/scripts/build-llama.sh
+~/Development/AI/Qwen4/scripts/chat.sh
+~/Development/AI/Qwen4/scripts/download-model.sh
+~/Development/AI/Qwen4/scripts/monitor.sh
+~/Development/AI/Qwen4/scripts/start-server.sh
+diff --git a/scripts/build-llama.sh b/scripts/build-llama.sh
+index 601371ad09383e0f69128d66994fba086e94b64f..9df8af23acfde03988bca989df91b0c4e77f3828
+--- a/scripts/build-llama.sh
++++ b/scripts/build-llama.sh
+@@ -4,14 +4,26 @@
+ cd "$(dirname "$0")/.."
+ # Xcode 26.2 is active but the Command Line Tools ship the macOS 27.2 SDK; mixing them breaks the linker.
+ # Use the Command Line Tools toolchain for this build only (no system change).
+-export DEVELOPER_DIR=/Library/Developer/CommandLineTools
+-echo "=== llama.cpp build started $(date '+%H:%M:%S MYT') ==="
++if [[ -d /Library/Developer/CommandLineTools/SDKs ]]; then
++  export DEVELOPER_DIR=/Library/Developer/CommandLineTools
++fi
++echo "=== llama.cpp build started $(date '+%H:%M:%S %Z') ==="
+ if [ ! -d llama.cpp ]; then git clone --depth 1 https://github.com/ggml-org/llama.cpp; fi
+ cd llama.cpp
++if [[ -n ${LLAMA_REF:-} ]]; then
++  ref=$LLAMA_REF
++  # A shallow fetch needs the full ID when the recorded build is no longer master.
++  if [[ $ref == 0a06981 ]]; then ref=0a069810e605f3d5486bfea489164dba46647614; fi
++  if ! commit=$(git rev-parse --verify --quiet --end-of-options "${ref}^{commit}"); then
++    git fetch --depth 1 origin "$ref"
++    commit=$(git rev-parse --verify 'FETCH_HEAD^{commit}')
++  fi
++  git checkout --detach "$commit"
++fi
+ rm -rf build
+ git log -1 --format='commit %h  %cd  %s'
+ cmake -B build -DBUILD_SHARED_LIBS=OFF -DGGML_METAL=ON -DLLAMA_CURL=ON -DCMAKE_BUILD_TYPE=Release
+ cmake --build build --config Release -j "$(sysctl -n hw.ncpu)" --target llama-server llama-cli llama-bench llama-gguf-split
+-echo "=== build ended $(date '+%H:%M:%S MYT') exit 0 ==="
++echo "=== build ended $(date '+%H:%M:%S %Z') exit 0 ==="
+ ls -la build/bin
+ ./build/bin/llama-server --version
+diff --git a/scripts/chat.sh b/scripts/chat.sh
+index 5cc1d8e445d5016125176a3ca10c0630abf4e6f3..e6fd9101454095fcd88e48bc3fd3940e3d028e68
+--- a/scripts/chat.sh
++++ b/scripts/chat.sh
+@@ -9,6 +9,9 @@
+   exit 1
+ fi
+ api="http://127.0.0.1:$port/v1"
++if [[ $port != 9931 ]]; then
++  printf 'For PORT=%s, edit config/opencode.json baseURL to %s.\n' "$port" "$api" >&2
++fi
+ if ! curl --noproxy '*' -fsS --max-time 5 "$api/models" >/dev/null; then
+   printf 'No server answered at %s/models. Run PORT=%q scripts/start-server.sh.\n' "$api" "$port" >&2
+   exit 1
+@@ -22,9 +25,6 @@
+   fi
+ fi
+ export OPENCODE_CONFIG="$PWD/config/opencode.json"
+-if [[ $port != 9931 ]]; then
+-  export OPENCODE_CONFIG_CONTENT="{\"provider\":{\"llama.cpp\":{\"options\":{\"baseURL\":\"$api\"}}}}"
+-fi
+ mkdir -p playground
+ cd playground
+ exec "$client" "$@"
+diff --git a/scripts/download-model.sh b/scripts/download-model.sh
+index 4c521c4014e412f8b1f57970e8ca65eb2ed85aad..a1d77765061b7842ea106ccd04e2f1e0c3cf4a11
+--- a/scripts/download-model.sh
++++ b/scripts/download-model.sh
+@@ -6,11 +6,11 @@
+ # The Xet transfer backend stalled on this Mac (150 KB in a minute). Plain HTTPS did ~25 MB/s, so turn Xet off.
+ export HF_HUB_DISABLE_XET=1
+ QUANT="${1:-UD-Q4_K_XL}"
+-echo "=== download $QUANT started $(date '+%H:%M:%S MYT') ==="
++echo "=== download $QUANT started $(date '+%H:%M:%S %Z') ==="
+ # Two separate calls: a second name after --include is read as a filename and the pattern is ignored.
+ hf download unsloth/Qwen4-35B-A3B-GGUF mmproj-F16.gguf --local-dir models/Qwen4-35B-A3B-GGUF || exit 1
+ rc=0
+ hf download unsloth/Qwen4-35B-A3B-GGUF --include "$QUANT/*" --local-dir models/Qwen4-35B-A3B-GGUF || rc=$?
+-echo "=== download ended $(date '+%H:%M:%S MYT') exit $rc ==="
++echo "=== download ended $(date '+%H:%M:%S %Z') exit $rc ==="
+ du -sh models/Qwen4-35B-A3B-GGUF/* || true
+ exit "$rc"
+diff --git a/scripts/monitor.sh b/scripts/monitor.sh
+index 642a31301cd4913302ba1467e0d40e717d54235b..e43f633a795648b212b93949e2f6fd13adffa55d
+--- a/scripts/monitor.sh
++++ b/scripts/monitor.sh
+@@ -4,7 +4,7 @@
+ cd "$(dirname "$0")/.." || exit 1
+ while true; do
+   clear
+-  date "+%H:%M:%S MYT"
++  date "+%H:%M:%S %Z"
+   echo
+   memory_pressure | grep -E "System-wide memory free percentage"
+   sysctl -n vm.swapusage | sed 's/^/swap: /'
+diff --git a/scripts/start-server.sh b/scripts/start-server.sh
+index 98bf9504e8c48fd6eb2fd9479e9352e97d97fe13..b5065086380ba2fb031c0396a2cc59983da4b11d
+--- a/scripts/start-server.sh
++++ b/scripts/start-server.sh
+@@ -7,8 +7,22 @@
+ models=models/Qwen4-35B-A3B-GGUF
+ quant=${QUANT:-UD-Q4_K_XL}
+ port=${PORT:-9931}
++ctx=${CTX:-32768}
++thinking=${THINKING-on}
+ projector=$models/mmproj-F16.gguf
+ 
++if [[ ! $port =~ ^[0-9]+$ ]]; then
++  echo 'PORT must be a numeric TCP port.' >&2
++  exit 1
++fi
++if [[ ! $ctx =~ ^[0-9]+$ ]]; then
++  echo 'CTX must be a numeric context size.' >&2
++  exit 1
++fi
++if [[ $thinking != on && $thinking != off ]]; then
++  echo 'THINKING must be on or off.' >&2
++  exit 1
++fi
+ if [[ ! -f $server || ! -x $server ]]; then
+   echo "Missing executable $server. Run scripts/build-llama.sh." >&2
+   exit 1
+@@ -28,9 +42,9 @@
+   args+=(--mmproj "$projector")
+ fi
+ args+=(--load-mode mmap --lazy-mode on -ot per_layer_token_embd=CPU
+-       -c "${CTX:-32768}" --alias qwen4-35b-a3b --host 127.0.0.1 --port "$port")
+-if [[ ${THINKING:-on} == off ]]; then
+-  args+=(--reasoning off --temp 0.7 --top-p 0.8 --presence-penalty 1.5)
++       -c "$ctx" --alias qwen4-35b-a3b --host 127.0.0.1 --port "$port")
++if [[ $thinking == off ]]; then
++  args+=(--reasoning off --temp 0.7 --top-p 0.8 --top-k 20 --min-p 0.0 --presence-penalty 1.5)
+ else
+   args+=(--temp 1.0 --top-p 0.95 --top-k 20 --min-p 0.0)
+ fi
+diff --git a/scripts/teardown.sh b/scripts/teardown.sh
+index 721111bef379d09592dc368819c0c67e30714d78..e0bb1aefe1ec3614f43e105ea07524abbdd79b50
+--- a/scripts/teardown.sh
++++ b/scripts/teardown.sh
+@@ -1,31 +1,43 @@
+ #!/bin/bash
+ # Preview project cleanup, or stop the local server and remove the listed items with --yes.
+ set -euo pipefail
+-cd "$(dirname "$0")/.."
++script=$(readlink -f "${BASH_SOURCE[0]}")
++cd "$(dirname "$script")/.."
+ 
+ apply=0
++global=0
+ logout=0
+ for option in "$@"; do
+   case $option in
+     --yes) apply=1 ;;
++    --global) global=1 ;;
+     --logout) logout=1 ;;
+-    *) echo "Usage: $0 [--yes] [--logout]" >&2; exit 2 ;;
++    *) echo "Usage: $0 [--yes] [--global] [--logout]" >&2; exit 2 ;;
+   esac
+ done
+ 
+ fail() { echo "$*" >&2; exit 1; }
+ repo=$(pwd -P)
++[[ -f $repo/scripts/teardown.sh && -f $repo/config/opencode.json && -f $repo/scripts/start-server.sh ]] ||
++  fail "Not the qwen4-on-mac folder: $repo"
+ [[ ${HOME:-} == /* && -d $HOME ]] || fail 'HOME must be an existing absolute directory.'
+ user_home=$(cd "$HOME" && pwd -P)
+ [[ $user_home != / && $repo != / && $repo != "$user_home" ]] || fail 'Unsafe project or home directory.'
+ export PATH="$HOME/.local/bin:$PATH"
+ 
+-hf_cache="$user_home/.cache/huggingface/hub"
++hf_cache=${HF_HUB_CACHE:-${HF_HOME:-$user_home/.cache/huggingface}/hub}
++# Normalize separators before comparing paths. Refuse traversal and root caches.
++while [[ $hf_cache == *//* ]]; do hf_cache=${hf_cache//\/\//\/}; done
++hf_cache=${hf_cache%/}
++[[ $hf_cache == /* && $hf_cache/ != */../* && $hf_cache/ != */./* ]] ||
++  fail "Unsafe Hugging Face cache path: $hf_cache"
+ hf_model=models--unsloth--Qwen4-35B-A3B-GGUF
+ targets=("$repo/llama.cpp" "$repo/models" "$repo/tools" "$repo/playground"
+-         "$user_home/.config/opencode" "$user_home/.local/share/opencode"
+-         "$user_home/.cache/opencode" "$user_home/.local/state/opencode"
+          "$hf_cache/$hf_model" "$hf_cache/.locks/$hf_model")
++if (( global )); then
++  targets+=("$user_home/.config/opencode" "$user_home/.local/share/opencode"
++            "$user_home/.cache/opencode" "$user_home/.local/state/opencode")
++fi
+ 
+ # Only the literal targets above may reach rm. A link at the leaf can be
+ # unlinked safely, but a link higher up could redirect removal elsewhere.
+@@ -35,8 +47,8 @@
+      $user_home != "$path/"* && $path != "$repo" && $repo != "$path/"* ]] ||
+     fail "Unsafe cleanup path: $path"
+   parent=${path%/*}
+-  while [[ $parent != "$repo" && $parent != "$user_home" ]]; do
+-    [[ -n $parent && ! -L $parent ]] || fail "Unsafe parent of $path: $parent"
++  while [[ -n $parent && $parent != "$repo" && $parent != "$user_home" ]]; do
++    [[ ! -L $parent ]] || fail "Unsafe parent of $path: $parent"
+     parent=${parent%/*}
+   done
+ }
+@@ -66,6 +78,7 @@
+ }
+ 
+ if (( apply )); then echo 'Applying teardown.'; else echo 'Dry run. Pass --yes to apply.'; fi
++if (( global )); then echo 'These are shared with any other OpenCode/hf use on this Mac'; fi
+ echo 'Free disk before:'
+ df -h "$repo"
+ for path in "${targets[@]}"; do
+@@ -74,12 +87,14 @@
+   printf 'Remove %s  [%s]\n' "$path" "$size"
+ done
+ 
+-uv_dir=${UV_TOOL_DIR:-${XDG_DATA_HOME:-$user_home/.local/share}/uv/tools}
+-if command -v uv >/dev/null; then uv_dir=$(uv tool dir); fi
+-hf_tool="$uv_dir/huggingface-hub"
+-size=$(size_of "$hf_tool")
+ if (( logout )); then echo 'Run hf auth logout'; fi
+-printf 'Run uv tool uninstall huggingface-hub  [%s at %s]\n' "$size" "$hf_tool"
++if (( global )); then
++  uv_dir=${UV_TOOL_DIR:-${XDG_DATA_HOME:-$user_home/.local/share}/uv/tools}
++  if command -v uv >/dev/null; then uv_dir=$(uv tool dir); fi
++  hf_tool="$uv_dir/huggingface-hub"
++  size=$(size_of "$hf_tool")
++  printf 'Run uv tool uninstall huggingface-hub  [%s at %s]\n' "$size" "$hf_tool"
++fi
+ 
+ if [[ -L $repo/llama.cpp || -L $repo/llama.cpp/build || -L $repo/llama.cpp/build/bin || -L $server ]]; then
+   fail "Cannot verify server ownership through a symlink: $server"
+@@ -106,8 +121,10 @@
+     current=$(server_pids)
+     [[ -z $current ]] || fail 'Project server is still running. Cleanup stopped.'
+   fi
+-  if (( logout )); then hf auth logout; fi
+-  if [[ -d $hf_tool ]]; then uv tool uninstall huggingface-hub; fi
++  if (( logout )) && command -v hf >/dev/null; then
++    hf auth logout || echo 'hf logout failed, continuing' >&2
++  fi
++  if (( global )) && [[ -d $hf_tool ]]; then uv tool uninstall huggingface-hub; fi
+   for path in "${targets[@]}"; do
+     check_target "$path"
+     rm -rf -- "$path"
+
+apply patch
+patch: completed
+~/Development/AI/Qwen4/scripts/sanitize-logs.sh
+diff --git a/scripts/build-llama.sh b/scripts/build-llama.sh
+index 601371ad09383e0f69128d66994fba086e94b64f..9df8af23acfde03988bca989df91b0c4e77f3828
+--- a/scripts/build-llama.sh
++++ b/scripts/build-llama.sh
+@@ -4,14 +4,26 @@
+ cd "$(dirname "$0")/.."
+ # Xcode 26.2 is active but the Command Line Tools ship the macOS 27.2 SDK; mixing them breaks the linker.
+ # Use the Command Line Tools toolchain for this build only (no system change).
+-export DEVELOPER_DIR=/Library/Developer/CommandLineTools
+-echo "=== llama.cpp build started $(date '+%H:%M:%S MYT') ==="
++if [[ -d /Library/Developer/CommandLineTools/SDKs ]]; then
++  export DEVELOPER_DIR=/Library/Developer/CommandLineTools
++fi
++echo "=== llama.cpp build started $(date '+%H:%M:%S %Z') ==="
+ if [ ! -d llama.cpp ]; then git clone --depth 1 https://github.com/ggml-org/llama.cpp; fi
+ cd llama.cpp
++if [[ -n ${LLAMA_REF:-} ]]; then
++  ref=$LLAMA_REF
++  # A shallow fetch needs the full ID when the recorded build is no longer master.
++  if [[ $ref == 0a06981 ]]; then ref=0a069810e605f3d5486bfea489164dba46647614; fi
++  if ! commit=$(git rev-parse --verify --quiet --end-of-options "${ref}^{commit}"); then
++    git fetch --depth 1 origin "$ref"
++    commit=$(git rev-parse --verify 'FETCH_HEAD^{commit}')
++  fi
++  git checkout --detach "$commit"
++fi
+ rm -rf build
+ git log -1 --format='commit %h  %cd  %s'
+ cmake -B build -DBUILD_SHARED_LIBS=OFF -DGGML_METAL=ON -DLLAMA_CURL=ON -DCMAKE_BUILD_TYPE=Release
+ cmake --build build --config Release -j "$(sysctl -n hw.ncpu)" --target llama-server llama-cli llama-bench llama-gguf-split
+-echo "=== build ended $(date '+%H:%M:%S MYT') exit 0 ==="
++echo "=== build ended $(date '+%H:%M:%S %Z') exit 0 ==="
+ ls -la build/bin
+ ./build/bin/llama-server --version
+diff --git a/scripts/chat.sh b/scripts/chat.sh
+index 5cc1d8e445d5016125176a3ca10c0630abf4e6f3..e6fd9101454095fcd88e48bc3fd3940e3d028e68
+--- a/scripts/chat.sh
++++ b/scripts/chat.sh
+@@ -9,6 +9,9 @@
+   exit 1
+ fi
+ api="http://127.0.0.1:$port/v1"
++if [[ $port != 9931 ]]; then
++  printf 'For PORT=%s, edit config/opencode.json baseURL to %s.\n' "$port" "$api" >&2
++fi
+ if ! curl --noproxy '*' -fsS --max-time 5 "$api/models" >/dev/null; then
+   printf 'No server answered at %s/models. Run PORT=%q scripts/start-server.sh.\n' "$api" "$port" >&2
+   exit 1
+@@ -22,9 +25,6 @@
+   fi
+ fi
+ export OPENCODE_CONFIG="$PWD/config/opencode.json"
+-if [[ $port != 9931 ]]; then
+-  export OPENCODE_CONFIG_CONTENT="{\"provider\":{\"llama.cpp\":{\"options\":{\"baseURL\":\"$api\"}}}}"
+-fi
+ mkdir -p playground
+ cd playground
+ exec "$client" "$@"
+diff --git a/scripts/download-model.sh b/scripts/download-model.sh
+index 4c521c4014e412f8b1f57970e8ca65eb2ed85aad..a1d77765061b7842ea106ccd04e2f1e0c3cf4a11
+--- a/scripts/download-model.sh
++++ b/scripts/download-model.sh
+@@ -6,11 +6,11 @@
+ # The Xet transfer backend stalled on this Mac (150 KB in a minute). Plain HTTPS did ~25 MB/s, so turn Xet off.
+ export HF_HUB_DISABLE_XET=1
+ QUANT="${1:-UD-Q4_K_XL}"
+-echo "=== download $QUANT started $(date '+%H:%M:%S MYT') ==="
++echo "=== download $QUANT started $(date '+%H:%M:%S %Z') ==="
+ # Two separate calls: a second name after --include is read as a filename and the pattern is ignored.
+ hf download unsloth/Qwen4-35B-A3B-GGUF mmproj-F16.gguf --local-dir models/Qwen4-35B-A3B-GGUF || exit 1
+ rc=0
+ hf download unsloth/Qwen4-35B-A3B-GGUF --include "$QUANT/*" --local-dir models/Qwen4-35B-A3B-GGUF || rc=$?
+-echo "=== download ended $(date '+%H:%M:%S MYT') exit $rc ==="
++echo "=== download ended $(date '+%H:%M:%S %Z') exit $rc ==="
+ du -sh models/Qwen4-35B-A3B-GGUF/* || true
+ exit "$rc"
+diff --git a/scripts/monitor.sh b/scripts/monitor.sh
+index 642a31301cd4913302ba1467e0d40e717d54235b..e43f633a795648b212b93949e2f6fd13adffa55d
+--- a/scripts/monitor.sh
++++ b/scripts/monitor.sh
+@@ -4,7 +4,7 @@
+ cd "$(dirname "$0")/.." || exit 1
+ while true; do
+   clear
+-  date "+%H:%M:%S MYT"
++  date "+%H:%M:%S %Z"
+   echo
+   memory_pressure | grep -E "System-wide memory free percentage"
+   sysctl -n vm.swapusage | sed 's/^/swap: /'
+diff --git a/scripts/sanitize-logs.sh b/scripts/sanitize-logs.sh
+new file mode 100644
+index 0000000000000000000000000000000000000000..35b19af4fc5fc3c1509a8e3495a546ec01e70eff
+--- /dev/null
++++ b/scripts/sanitize-logs.sh
+@@ -0,0 +1,40 @@
++#!/bin/bash
++# Preview home-path replacements in logs and benchmarks. Use --yes to apply.
++set -euo pipefail
++cd "$(dirname "$0")/.."
++
++apply=0
++case $# in
++  0) ;;
++  1) [[ $1 == --yes ]] && apply=1 ;;
++esac
++if (( $# != 0 && ! apply )); then
++  echo "Usage: $0 [--yes]" >&2
++  exit 2
++fi
++if [[ ${HOME:-} != /* || -z ${HOME//\//} ]]; then
++  echo 'HOME must be an absolute path other than root.' >&2
++  exit 1
++fi
++if [[ -L logs || -L bench ]]; then
++  echo 'Refusing to follow a symlinked logs or bench directory.' >&2
++  exit 1
++fi
++
++if (( ! apply )); then echo 'Dry run. Pass --yes to replace matching home paths.'; fi
++export LC_ALL=C
++shopt -s nullglob
++for file in logs/*.log logs/*.md bench/*; do
++  [[ -f $file && ! -L $file ]] || continue
++  if grep -Fq -e "$HOME" "$file"; then
++    if (( apply )); then
++      perl -pi -e 's/\Q$ENV{HOME}\E/~/g' -- "$file"
++      printf 'Sanitized %s\n' "$file"
++    else
++      printf 'Would sanitize %s\n' "$file"
++    fi
++  else
++    status=$?
++    (( status == 1 )) || exit "$status"
++  fi
++done
+diff --git a/scripts/start-server.sh b/scripts/start-server.sh
+index 98bf9504e8c48fd6eb2fd9479e9352e97d97fe13..b5065086380ba2fb031c0396a2cc59983da4b11d
+--- a/scripts/start-server.sh
++++ b/scripts/start-server.sh
+@@ -7,8 +7,22 @@
+ models=models/Qwen4-35B-A3B-GGUF
+ quant=${QUANT:-UD-Q4_K_XL}
+ port=${PORT:-9931}
++ctx=${CTX:-32768}
++thinking=${THINKING-on}
+ projector=$models/mmproj-F16.gguf
+ 
++if [[ ! $port =~ ^[0-9]+$ ]]; then
++  echo 'PORT must be a numeric TCP port.' >&2
++  exit 1
++fi
++if [[ ! $ctx =~ ^[0-9]+$ ]]; then
++  echo 'CTX must be a numeric context size.' >&2
++  exit 1
++fi
++if [[ $thinking != on && $thinking != off ]]; then
++  echo 'THINKING must be on or off.' >&2
++  exit 1
++fi
+ if [[ ! -f $server || ! -x $server ]]; then
+   echo "Missing executable $server. Run scripts/build-llama.sh." >&2
+   exit 1
+@@ -28,9 +42,9 @@
+   args+=(--mmproj "$projector")
+ fi
+ args+=(--load-mode mmap --lazy-mode on -ot per_layer_token_embd=CPU
+-       -c "${CTX:-32768}" --alias qwen4-35b-a3b --host 127.0.0.1 --port "$port")
+-if [[ ${THINKING:-on} == off ]]; then
+-  args+=(--reasoning off --temp 0.7 --top-p 0.8 --presence-penalty 1.5)
++       -c "$ctx" --alias qwen4-35b-a3b --host 127.0.0.1 --port "$port")
++if [[ $thinking == off ]]; then
++  args+=(--reasoning off --temp 0.7 --top-p 0.8 --top-k 20 --min-p 0.0 --presence-penalty 1.5)
+ else
+   args+=(--temp 1.0 --top-p 0.95 --top-k 20 --min-p 0.0)
+ fi
+diff --git a/scripts/teardown.sh b/scripts/teardown.sh
+index 721111bef379d09592dc368819c0c67e30714d78..e0bb1aefe1ec3614f43e105ea07524abbdd79b50
+--- a/scripts/teardown.sh
++++ b/scripts/teardown.sh
+@@ -1,31 +1,43 @@
+ #!/bin/bash
+ # Preview project cleanup, or stop the local server and remove the listed items with --yes.
+ set -euo pipefail
+-cd "$(dirname "$0")/.."
++script=$(readlink -f "${BASH_SOURCE[0]}")
++cd "$(dirname "$script")/.."
+ 
+ apply=0
++global=0
+ logout=0
+ for option in "$@"; do
+   case $option in
+     --yes) apply=1 ;;
++    --global) global=1 ;;
+     --logout) logout=1 ;;
+-    *) echo "Usage: $0 [--yes] [--logout]" >&2; exit 2 ;;
++    *) echo "Usage: $0 [--yes] [--global] [--logout]" >&2; exit 2 ;;
+   esac
+ done
+ 
+ fail() { echo "$*" >&2; exit 1; }
+ repo=$(pwd -P)
++[[ -f $repo/scripts/teardown.sh && -f $repo/config/opencode.json && -f $repo/scripts/start-server.sh ]] ||
++  fail "Not the qwen4-on-mac folder: $repo"
+ [[ ${HOME:-} == /* && -d $HOME ]] || fail 'HOME must be an existing absolute directory.'
+ user_home=$(cd "$HOME" && pwd -P)
+ [[ $user_home != / && $repo != / && $repo != "$user_home" ]] || fail 'Unsafe project or home directory.'
+ export PATH="$HOME/.local/bin:$PATH"
+ 
+-hf_cache="$user_home/.cache/huggingface/hub"
++hf_cache=${HF_HUB_CACHE:-${HF_HOME:-$user_home/.cache/huggingface}/hub}
++# Normalize separators before comparing paths. Refuse traversal and root caches.
++while [[ $hf_cache == *//* ]]; do hf_cache=${hf_cache//\/\//\/}; done
++hf_cache=${hf_cache%/}
++[[ $hf_cache == /* && $hf_cache/ != */../* && $hf_cache/ != */./* ]] ||
++  fail "Unsafe Hugging Face cache path: $hf_cache"
+ hf_model=models--unsloth--Qwen4-35B-A3B-GGUF
+ targets=("$repo/llama.cpp" "$repo/models" "$repo/tools" "$repo/playground"
+-         "$user_home/.config/opencode" "$user_home/.local/share/opencode"
+-         "$user_home/.cache/opencode" "$user_home/.local/state/opencode"
+          "$hf_cache/$hf_model" "$hf_cache/.locks/$hf_model")
++if (( global )); then
++  targets+=("$user_home/.config/opencode" "$user_home/.local/share/opencode"
++            "$user_home/.cache/opencode" "$user_home/.local/state/opencode")
++fi
+ 
+ # Only the literal targets above may reach rm. A link at the leaf can be
+ # unlinked safely, but a link higher up could redirect removal elsewhere.
+@@ -35,8 +47,8 @@
+      $user_home != "$path/"* && $path != "$repo" && $repo != "$path/"* ]] ||
+     fail "Unsafe cleanup path: $path"
+   parent=${path%/*}
+-  while [[ $parent != "$repo" && $parent != "$user_home" ]]; do
+-    [[ -n $parent && ! -L $parent ]] || fail "Unsafe parent of $path: $parent"
++  while [[ -n $parent && $parent != "$repo" && $parent != "$user_home" ]]; do
++    [[ ! -L $parent ]] || fail "Unsafe parent of $path: $parent"
+     parent=${parent%/*}
+   done
+ }
+@@ -66,6 +78,7 @@
+ }
+ 
+ if (( apply )); then echo 'Applying teardown.'; else echo 'Dry run. Pass --yes to apply.'; fi
++if (( global )); then echo 'These are shared with any other OpenCode/hf use on this Mac'; fi
+ echo 'Free disk before:'
+ df -h "$repo"
+ for path in "${targets[@]}"; do
+@@ -74,12 +87,14 @@
+   printf 'Remove %s  [%s]\n' "$path" "$size"
+ done
+ 
+-uv_dir=${UV_TOOL_DIR:-${XDG_DATA_HOME:-$user_home/.local/share}/uv/tools}
+-if command -v uv >/dev/null; then uv_dir=$(uv tool dir); fi
+-hf_tool="$uv_dir/huggingface-hub"
+-size=$(size_of "$hf_tool")
+ if (( logout )); then echo 'Run hf auth logout'; fi
+-printf 'Run uv tool uninstall huggingface-hub  [%s at %s]\n' "$size" "$hf_tool"
++if (( global )); then
++  uv_dir=${UV_TOOL_DIR:-${XDG_DATA_HOME:-$user_home/.local/share}/uv/tools}
++  if command -v uv >/dev/null; then uv_dir=$(uv tool dir); fi
++  hf_tool="$uv_dir/huggingface-hub"
++  size=$(size_of "$hf_tool")
++  printf 'Run uv tool uninstall huggingface-hub  [%s at %s]\n' "$size" "$hf_tool"
++fi
+ 
+ if [[ -L $repo/llama.cpp || -L $repo/llama.cpp/build || -L $repo/llama.cpp/build/bin || -L $server ]]; then
+   fail "Cannot verify server ownership through a symlink: $server"
+@@ -106,8 +121,10 @@
+     current=$(server_pids)
+     [[ -z $current ]] || fail 'Project server is still running. Cleanup stopped.'
+   fi
+-  if (( logout )); then hf auth logout; fi
+-  if [[ -d $hf_tool ]]; then uv tool uninstall huggingface-hub; fi
++  if (( logout )) && command -v hf >/dev/null; then
++    hf auth logout || echo 'hf logout failed, continuing' >&2
++  fi
++  if (( global )) && [[ -d $hf_tool ]]; then uv tool uninstall huggingface-hub; fi
+   for path in "${targets[@]}"; do
+     check_target "$path"
+     rm -rf -- "$path"
+
+apply patch
+patch: completed
+~/Development/AI/Qwen4/scripts/sanitize-logs.sh
+diff --git a/scripts/build-llama.sh b/scripts/build-llama.sh
+index 601371ad09383e0f69128d66994fba086e94b64f..9df8af23acfde03988bca989df91b0c4e77f3828
+--- a/scripts/build-llama.sh
++++ b/scripts/build-llama.sh
+@@ -4,14 +4,26 @@
+ cd "$(dirname "$0")/.."
+ # Xcode 26.2 is active but the Command Line Tools ship the macOS 27.2 SDK; mixing them breaks the linker.
+ # Use the Command Line Tools toolchain for this build only (no system change).
+-export DEVELOPER_DIR=/Library/Developer/CommandLineTools
+-echo "=== llama.cpp build started $(date '+%H:%M:%S MYT') ==="
++if [[ -d /Library/Developer/CommandLineTools/SDKs ]]; then
++  export DEVELOPER_DIR=/Library/Developer/CommandLineTools
++fi
++echo "=== llama.cpp build started $(date '+%H:%M:%S %Z') ==="
+ if [ ! -d llama.cpp ]; then git clone --depth 1 https://github.com/ggml-org/llama.cpp; fi
+ cd llama.cpp
++if [[ -n ${LLAMA_REF:-} ]]; then
++  ref=$LLAMA_REF
++  # A shallow fetch needs the full ID when the recorded build is no longer master.
++  if [[ $ref == 0a06981 ]]; then ref=0a069810e605f3d5486bfea489164dba46647614; fi
++  if ! commit=$(git rev-parse --verify --quiet --end-of-options "${ref}^{commit}"); then
++    git fetch --depth 1 origin "$ref"
++    commit=$(git rev-parse --verify 'FETCH_HEAD^{commit}')
++  fi
++  git checkout --detach "$commit"
++fi
+ rm -rf build
+ git log -1 --format='commit %h  %cd  %s'
+ cmake -B build -DBUILD_SHARED_LIBS=OFF -DGGML_METAL=ON -DLLAMA_CURL=ON -DCMAKE_BUILD_TYPE=Release
+ cmake --build build --config Release -j "$(sysctl -n hw.ncpu)" --target llama-server llama-cli llama-bench llama-gguf-split
+-echo "=== build ended $(date '+%H:%M:%S MYT') exit 0 ==="
++echo "=== build ended $(date '+%H:%M:%S %Z') exit 0 ==="
+ ls -la build/bin
+ ./build/bin/llama-server --version
+diff --git a/scripts/chat.sh b/scripts/chat.sh
+index 5cc1d8e445d5016125176a3ca10c0630abf4e6f3..e6fd9101454095fcd88e48bc3fd3940e3d028e68
+--- a/scripts/chat.sh
++++ b/scripts/chat.sh
+@@ -9,6 +9,9 @@
+   exit 1
+ fi
+ api="http://127.0.0.1:$port/v1"
++if [[ $port != 9931 ]]; then
++  printf 'For PORT=%s, edit config/opencode.json baseURL to %s.\n' "$port" "$api" >&2
++fi
+ if ! curl --noproxy '*' -fsS --max-time 5 "$api/models" >/dev/null; then
+   printf 'No server answered at %s/models. Run PORT=%q scripts/start-server.sh.\n' "$api" "$port" >&2
+   exit 1
+@@ -22,9 +25,6 @@
+   fi
+ fi
+ export OPENCODE_CONFIG="$PWD/config/opencode.json"
+-if [[ $port != 9931 ]]; then
+-  export OPENCODE_CONFIG_CONTENT="{\"provider\":{\"llama.cpp\":{\"options\":{\"baseURL\":\"$api\"}}}}"
+-fi
+ mkdir -p playground
+ cd playground
+ exec "$client" "$@"
+diff --git a/scripts/download-model.sh b/scripts/download-model.sh
+index 4c521c4014e412f8b1f57970e8ca65eb2ed85aad..a1d77765061b7842ea106ccd04e2f1e0c3cf4a11
+--- a/scripts/download-model.sh
++++ b/scripts/download-model.sh
+@@ -6,11 +6,11 @@
+ # The Xet transfer backend stalled on this Mac (150 KB in a minute). Plain HTTPS did ~25 MB/s, so turn Xet off.
+ export HF_HUB_DISABLE_XET=1
+ QUANT="${1:-UD-Q4_K_XL}"
+-echo "=== download $QUANT started $(date '+%H:%M:%S MYT') ==="
++echo "=== download $QUANT started $(date '+%H:%M:%S %Z') ==="
+ # Two separate calls: a second name after --include is read as a filename and the pattern is ignored.
+ hf download unsloth/Qwen4-35B-A3B-GGUF mmproj-F16.gguf --local-dir models/Qwen4-35B-A3B-GGUF || exit 1
+ rc=0
+ hf download unsloth/Qwen4-35B-A3B-GGUF --include "$QUANT/*" --local-dir models/Qwen4-35B-A3B-GGUF || rc=$?
+-echo "=== download ended $(date '+%H:%M:%S MYT') exit $rc ==="
++echo "=== download ended $(date '+%H:%M:%S %Z') exit $rc ==="
+ du -sh models/Qwen4-35B-A3B-GGUF/* || true
+ exit "$rc"
+diff --git a/scripts/monitor.sh b/scripts/monitor.sh
+index 642a31301cd4913302ba1467e0d40e717d54235b..e43f633a795648b212b93949e2f6fd13adffa55d
+--- a/scripts/monitor.sh
++++ b/scripts/monitor.sh
+@@ -4,7 +4,7 @@
+ cd "$(dirname "$0")/.." || exit 1
+ while true; do
+   clear
+-  date "+%H:%M:%S MYT"
++  date "+%H:%M:%S %Z"
+   echo
+   memory_pressure | grep -E "System-wide memory free percentage"
+   sysctl -n vm.swapusage | sed 's/^/swap: /'
+diff --git a/scripts/sanitize-logs.sh b/scripts/sanitize-logs.sh
+new file mode 100644
+index 0000000000000000000000000000000000000000..22872d0f8a7a6e596d5033d9f2910ab76b9eb369
+--- /dev/null
++++ b/scripts/sanitize-logs.sh
+@@ -0,0 +1,39 @@
++#!/bin/bash
++# Preview home-path replacements in logs and benchmarks. Use --yes to apply.
++set -euo pipefail
++cd "$(dirname "$0")/.."
++
++apply=0
++if (( $# )); then
++  if [[ $# != 1 || $1 != --yes ]]; then
++    echo "Usage: $0 [--yes]" >&2
++    exit 2
++  fi
++  apply=1
++fi
++if [[ ${HOME:-} != /* || -z ${HOME//\//} ]]; then
++  echo 'HOME must be an absolute path other than root.' >&2
++  exit 1
++fi
++if [[ -L logs || -L bench ]]; then
++  echo 'Refusing to follow a symlinked logs or bench directory.' >&2
++  exit 1
++fi
++
++if (( ! apply )); then echo 'Dry run. Pass --yes to replace matching home paths.'; fi
++export LC_ALL=C
++shopt -s nullglob
++for file in logs/*.log logs/*.md bench/*; do
++  [[ -f $file && ! -L $file ]] || continue
++  if grep -Fq -e "$HOME" "$file"; then
++    if (( apply )); then
++      perl -pi -e 's/\Q$ENV{HOME}\E/~/g' -- "$file"
++      printf 'Sanitized %s\n' "$file"
++    else
++      printf 'Would sanitize %s\n' "$file"
++    fi
++  else
++    status=$?
++    (( status == 1 )) || exit "$status"
++  fi
++done
+diff --git a/scripts/start-server.sh b/scripts/start-server.sh
+index 98bf9504e8c48fd6eb2fd9479e9352e97d97fe13..b5065086380ba2fb031c0396a2cc59983da4b11d
+--- a/scripts/start-server.sh
++++ b/scripts/start-server.sh
+@@ -7,8 +7,22 @@
+ models=models/Qwen4-35B-A3B-GGUF
+ quant=${QUANT:-UD-Q4_K_XL}
+ port=${PORT:-9931}
++ctx=${CTX:-32768}
++thinking=${THINKING-on}
+ projector=$models/mmproj-F16.gguf
+ 
++if [[ ! $port =~ ^[0-9]+$ ]]; then
++  echo 'PORT must be a numeric TCP port.' >&2
++  exit 1
++fi
++if [[ ! $ctx =~ ^[0-9]+$ ]]; then
++  echo 'CTX must be a numeric context size.' >&2
++  exit 1
++fi
++if [[ $thinking != on && $thinking != off ]]; then
++  echo 'THINKING must be on or off.' >&2
++  exit 1
++fi
+ if [[ ! -f $server || ! -x $server ]]; then
+   echo "Missing executable $server. Run scripts/build-llama.sh." >&2
+   exit 1
+@@ -28,9 +42,9 @@
+   args+=(--mmproj "$projector")
+ fi
+ args+=(--load-mode mmap --lazy-mode on -ot per_layer_token_embd=CPU
+-       -c "${CTX:-32768}" --alias qwen4-35b-a3b --host 127.0.0.1 --port "$port")
+-if [[ ${THINKING:-on} == off ]]; then
+-  args+=(--reasoning off --temp 0.7 --top-p 0.8 --presence-penalty 1.5)
++       -c "$ctx" --alias qwen4-35b-a3b --host 127.0.0.1 --port "$port")
++if [[ $thinking == off ]]; then
++  args+=(--reasoning off --temp 0.7 --top-p 0.8 --top-k 20 --min-p 0.0 --presence-penalty 1.5)
+ else
+   args+=(--temp 1.0 --top-p 0.95 --top-k 20 --min-p 0.0)
+ fi
+diff --git a/scripts/teardown.sh b/scripts/teardown.sh
+index 721111bef379d09592dc368819c0c67e30714d78..e0bb1aefe1ec3614f43e105ea07524abbdd79b50
+--- a/scripts/teardown.sh
++++ b/scripts/teardown.sh
+@@ -1,31 +1,43 @@
+ #!/bin/bash
+ # Preview project cleanup, or stop the local server and remove the listed items with --yes.
+ set -euo pipefail
+-cd "$(dirname "$0")/.."
++script=$(readlink -f "${BASH_SOURCE[0]}")
++cd "$(dirname "$script")/.."
+ 
+ apply=0
++global=0
+ logout=0
+ for option in "$@"; do
+   case $option in
+     --yes) apply=1 ;;
++    --global) global=1 ;;
+     --logout) logout=1 ;;
+-    *) echo "Usage: $0 [--yes] [--logout]" >&2; exit 2 ;;
++    *) echo "Usage: $0 [--yes] [--global] [--logout]" >&2; exit 2 ;;
+   esac
+ done
+ 
+ fail() { echo "$*" >&2; exit 1; }
+ repo=$(pwd -P)
++[[ -f $repo/scripts/teardown.sh && -f $repo/config/opencode.json && -f $repo/scripts/start-server.sh ]] ||
++  fail "Not the qwen4-on-mac folder: $repo"
+ [[ ${HOME:-} == /* && -d $HOME ]] || fail 'HOME must be an existing absolute directory.'
+ user_home=$(cd "$HOME" && pwd -P)
+ [[ $user_home != / && $repo != / && $repo != "$user_home" ]] || fail 'Unsafe project or home directory.'
+ export PATH="$HOME/.local/bin:$PATH"
+ 
+-hf_cache="$user_home/.cache/huggingface/hub"
++hf_cache=${HF_HUB_CACHE:-${HF_HOME:-$user_home/.cache/huggingface}/hub}
++# Normalize separators before comparing paths. Refuse traversal and root caches.
++while [[ $hf_cache == *//* ]]; do hf_cache=${hf_cache//\/\//\/}; done
++hf_cache=${hf_cache%/}
++[[ $hf_cache == /* && $hf_cache/ != */../* && $hf_cache/ != */./* ]] ||
++  fail "Unsafe Hugging Face cache path: $hf_cache"
+ hf_model=models--unsloth--Qwen4-35B-A3B-GGUF
+ targets=("$repo/llama.cpp" "$repo/models" "$repo/tools" "$repo/playground"
+-         "$user_home/.config/opencode" "$user_home/.local/share/opencode"
+-         "$user_home/.cache/opencode" "$user_home/.local/state/opencode"
+          "$hf_cache/$hf_model" "$hf_cache/.locks/$hf_model")
++if (( global )); then
++  targets+=("$user_home/.config/opencode" "$user_home/.local/share/opencode"
++            "$user_home/.cache/opencode" "$user_home/.local/state/opencode")
++fi
+ 
+ # Only the literal targets above may reach rm. A link at the leaf can be
+ # unlinked safely, but a link higher up could redirect removal elsewhere.
+@@ -35,8 +47,8 @@
+      $user_home != "$path/"* && $path != "$repo" && $repo != "$path/"* ]] ||
+     fail "Unsafe cleanup path: $path"
+   parent=${path%/*}
+-  while [[ $parent != "$repo" && $parent != "$user_home" ]]; do
+-    [[ -n $parent && ! -L $parent ]] || fail "Unsafe parent of $path: $parent"
++  while [[ -n $parent && $parent != "$repo" && $parent != "$user_home" ]]; do
++    [[ ! -L $parent ]] || fail "Unsafe parent of $path: $parent"
+     parent=${parent%/*}
+   done
+ }
+@@ -66,6 +78,7 @@
+ }
+ 
+ if (( apply )); then echo 'Applying teardown.'; else echo 'Dry run. Pass --yes to apply.'; fi
++if (( global )); then echo 'These are shared with any other OpenCode/hf use on this Mac'; fi
+ echo 'Free disk before:'
+ df -h "$repo"
+ for path in "${targets[@]}"; do
+@@ -74,12 +87,14 @@
+   printf 'Remove %s  [%s]\n' "$path" "$size"
+ done
+ 
+-uv_dir=${UV_TOOL_DIR:-${XDG_DATA_HOME:-$user_home/.local/share}/uv/tools}
+-if command -v uv >/dev/null; then uv_dir=$(uv tool dir); fi
+-hf_tool="$uv_dir/huggingface-hub"
+-size=$(size_of "$hf_tool")
+ if (( logout )); then echo 'Run hf auth logout'; fi
+-printf 'Run uv tool uninstall huggingface-hub  [%s at %s]\n' "$size" "$hf_tool"
++if (( global )); then
++  uv_dir=${UV_TOOL_DIR:-${XDG_DATA_HOME:-$user_home/.local/share}/uv/tools}
++  if command -v uv >/dev/null; then uv_dir=$(uv tool dir); fi
++  hf_tool="$uv_dir/huggingface-hub"
++  size=$(size_of "$hf_tool")
++  printf 'Run uv tool uninstall huggingface-hub  [%s at %s]\n' "$size" "$hf_tool"
++fi
+ 
+ if [[ -L $repo/llama.cpp || -L $repo/llama.cpp/build || -L $repo/llama.cpp/build/bin || -L $server ]]; then
+   fail "Cannot verify server ownership through a symlink: $server"
+@@ -106,8 +121,10 @@
+     current=$(server_pids)
+     [[ -z $current ]] || fail 'Project server is still running. Cleanup stopped.'
+   fi
+-  if (( logout )); then hf auth logout; fi
+-  if [[ -d $hf_tool ]]; then uv tool uninstall huggingface-hub; fi
++  if (( logout )) && command -v hf >/dev/null; then
++    hf auth logout || echo 'hf logout failed, continuing' >&2
++  fi
++  if (( global )) && [[ -d $hf_tool ]]; then uv tool uninstall huggingface-hub; fi
+   for path in "${targets[@]}"; do
+     check_target "$path"
+     rm -rf -- "$path"
+
+exec
+/bin/bash -lc 'chmod +x scripts/sanitize-logs.sh' in ~/Development/AI/Qwen4
+ succeeded in 0ms:
+exec
+/bin/bash -lc "git diff --check; git status --short; rg -n 'date .*%H:%M:%S|hf_cache=|hf auth logout|LLAMA_REF' scripts" in ~/Development/AI/Qwen4
+ succeeded in 0ms:
+ M LOG.md
+ M scripts/build-llama.sh
+ M scripts/download-model.sh
+ M scripts/monitor.sh
+ D scripts/serve-test.sh
+?? LICENSE
+?? README.md
+?? logs/codex-1-run.log
+?? logs/codex-2-run.log
+?? logs/codex-scripts.md
+?? logs/opus-1-review.md
+?? scripts/chat.sh
+?? scripts/install-tools.sh
+?? scripts/sanitize-logs.sh
+?? scripts/start-server.sh
+?? scripts/teardown.sh
+?? specs/
+scripts/monitor.sh:7:  date "+%H:%M:%S %Z"
+scripts/teardown.sh:28:hf_cache=${HF_HUB_CACHE:-${HF_HOME:-$user_home/.cache/huggingface}/hub}
+scripts/teardown.sh:30:while [[ $hf_cache == *//* ]]; do hf_cache=${hf_cache//\/\//\/}; done
+scripts/teardown.sh:31:hf_cache=${hf_cache%/}
+scripts/teardown.sh:90:if (( logout )); then echo 'Run hf auth logout'; fi
+scripts/teardown.sh:125:    hf auth logout || echo 'hf logout failed, continuing' >&2
+scripts/download-model.sh:9:echo "=== download $QUANT started $(date '+%H:%M:%S %Z') ==="
+scripts/download-model.sh:14:echo "=== download ended $(date '+%H:%M:%S %Z') exit $rc ==="
+scripts/build-llama.sh:10:echo "=== llama.cpp build started $(date '+%H:%M:%S %Z') ==="
+scripts/build-llama.sh:13:if [[ -n ${LLAMA_REF:-} ]]; then
+scripts/build-llama.sh:14:  ref=$LLAMA_REF
+scripts/build-llama.sh:27:echo "=== build ended $(date '+%H:%M:%S %Z') exit 0 ==="
+
+exec
+/bin/bash -lc "python3 - <<'PY'
+import os, subprocess
+from pathlib import Path
+start = Path('scripts/start-server.sh').resolve()
+for extra, error in [({'PORT':'8x'},'PORT must be'), ({'CTX':'-32'},'CTX must be'), ({},'scripts/download-model.sh NOPE')]:
+    r = subprocess.run([start], cwd='/', env={**os.environ, 'QUANT':'NOPE', **extra}, capture_output=True, text=True)
+    assert r.returncode == 1 and error in r.stderr, (r.returncode, r.stderr)
+    print(r.stderr.strip())
+PY" in ~/Development/AI/Qwen4
+ succeeded in 0ms:
+PORT must be a numeric TCP port.
+CTX must be a numeric context size.
+Expected one first model shard in models/Qwen4-35B-A3B-GGUF/NOPE. Run scripts/download-model.sh NOPE.
+
+exec
+/bin/bash -lc "python3 - <<'PY'
+import os, shutil, subprocess
+from pathlib import Path
+files = sorted(Path('scripts').glob('*.sh')) + [Path('Watch Qwen4.command')]
+for file in files:
+    subprocess.run(['/bin/bash', '-n', file], check=True)
+print(f'bash -n passed for {len(files)-1} shell scripts and the Terminal launcher.')
+if shutil.which('shellcheck'):
+    subprocess.run(['shellcheck', *files[:-1]], check=True)
+else:
+    print('ShellCheck unavailable.')
+assert os.access('scripts/sanitize-logs.sh', os.X_OK)
+PY" in ~/Development/AI/Qwen4
+ succeeded in 0ms:
+bash -n passed for 8 shell scripts and the Terminal launcher.
+ShellCheck unavailable.
+
+exec
+/bin/bash -lc "python3 - <<'PY'
+import subprocess
+from pathlib import Path
+repo = Path.cwd()
+r = subprocess.run([repo/'scripts/sanitize-logs.sh'], cwd='/', capture_output=True, text=True, check=True)
+assert r.stdout.startswith('Dry run.')
+matched = [line.removeprefix('Would sanitize ') for line in r.stdout.splitlines()[1:]]
+assert matched
+assert all(Path(n).match('logs/*.log') or Path(n).match('logs/*.md') or Path(n).match('bench/*') for n in matched)
+print(f'Sanitizer dry run listed {len(matched)} matching files.')
+PY" in ~/Development/AI/Qwen4
+exec
+/bin/bash -lc "python3 - <<'PY'
+import os, shutil, subprocess, tempfile
+from pathlib import Path
+repo = Path.cwd().resolve()
+teardown = repo / 'scripts/teardown.sh'
+home = Path.home().resolve()
+env = dict(os.environ)
+for name in ['HF_HOME', 'HF_HUB_CACHE']:
+    env.pop(name, None)
+def run(script=teardown, flags=(), **extra):
+    return subprocess.run([script, *flags], cwd='/', env={**env, **extra}, capture_output=True, text=True)
+def preview(script=teardown, flags=(), **extra):
+    result = run(script, flags, **extra)
+    assert result.returncode == 0, result.stderr
+    return result.stdout
+def paths(out):
+    return {line[7:].rsplit('  [',1)[0] for line in out.splitlines() if line.startswith('Remove ')}
+model = 'models--unsloth--Qwen4-35B-A3B-GGUF'
+def expected(cache):
+    return {str(repo/name) for name in ['llama.cpp','tools','playground','models']} | {str(cache/model), str(cache/'.locks'/model)}
+default = expected(home/'.cache/huggingface/hub')
+out = preview()
+assert paths(out) == default and 'uv tool uninstall' not in out and 'hf auth logout' not in out
+out = preview(flags=['--global', '--logout'])
+dirs = {str(home/name/'opencode') for name in ['.config','.cache','.local/share','.local/state']}
+assert paths(out) == default | dirs
+assert all(s in out for s in ['These are shared with any other OpenCode/hf use on this Mac','Run uv tool uninstall huggingface-hub','Run hf auth logout'])
+logout_only = preview(flags=['--logout'])
+assert paths(logout_only) == default and 'Run hf auth logout' in logout_only and 'uv tool uninstall' not in logout_only
+with tempfile.TemporaryDirectory(dir=repo) as scratch:
+    tmp = Path(scratch)
+    link = tmp/'teardown'
+    link.symlink_to(teardown)
+    assert paths(preview(link)) == default
+    scripts = tmp/'scripts'
+    scripts.mkdir()
+    copy = scripts/'teardown.sh'
+    shutil.copy2(teardown, copy)
+    result = run(copy)
+    assert result.returncode == 1 and 'Not the qwen4-on-mac folder' in result.stderr and 'Remove ' not in result.stdout
+    cache = Path('/private')/'external cache'
+    assert paths(preview(HF_HOME=str(cache)+'/')) == expected(cache/'hub')
+    assert paths(preview(HF_HOME=str(cache), HF_HUB_CACHE=str(cache/'override'))) == expected(cache/'override')
+    assert run(HF_HUB_CACHE=str(link/'hub')).returncode == 1
+    for unsafe in ['/', 'relative/path', str(tmp/'..'/'other')]:
+        assert run(HF_HUB_CACHE=unsafe).returncode == 1
+print('Dry runs passed: symlink invocation, foreign copy refusal, exact default/global target sets, logout independence, both custom-cache variables and precedence, unsafe-cache refusal.')
+PY" in ~/Development/AI/Qwen4
+ succeeded in 297ms:
+Sanitizer dry run listed 11 matching files.
+
+ succeeded in 1011ms:
+Dry runs passed: symlink invocation, foreign copy refusal, exact default/global target sets, logout independence, both custom-cache variables and precedence, unsafe-cache refusal.
+
+codex
+The teardown dry runs confirmed the six default paths, the `--global` additions, and independent `--logout` behavior. A symlinked launcher found the real repo, and a copy in another folder stopped before listing any targets. The sanitizer preview found 11 matching files.
+exec
+/bin/bash -lc "python3 - <<'PY'
+from pathlib import Path
+import subprocess, os
+text=Path('scripts/build-llama.sh').read_text()
+oid=subprocess.check_output(['git','-C','llama.cpp','rev-parse','--verify','--end-of-options','0a06981"'^{commit}'"'],text=True).strip()
+assert f'ref={oid};' in text
+for name in ['build-llama','download-model','monitor']:
+    content=Path(f'scripts/{name}.sh').read_text()
+    assert 'MYT' not in content and '%H:%M:%S %Z' in content
+r=subprocess.run(['date','+%H:%M:%S %Z'],env={**os.environ,'TZ':'UTC'},capture_output=True,text=True,check=True)
+assert r.stdout.strip().endswith(' UTC')
+print('Short pin matches local commit. Timestamps use %Z; date printed UTC with TZ=UTC.')
+PY" in ~/Development/AI/Qwen4
+ succeeded in 0ms:
+Short pin matches local commit. Timestamps use %Z; date printed UTC with TZ=UTC.
+
+exec
+/bin/bash -lc "python3 - <<'PY'
+import os, shlex, subprocess
+from pathlib import Path
+line = next(s.strip() for s in Path('scripts/sanitize-logs.sh').read_text().splitlines() if s.lstrip().startswith('perl '))
+program = shlex.split(line)[3]
+home = '/Users/fixture.[a]+'
+sample = (home + '/logs: ' + home + '/bench\\n/Users/fixtureX stays\\n').encode()
+r = subprocess.run(['perl', '-pe', program], input=sample, capture_output=True, env={**os.environ,'HOME':home}, check=True)
+assert r.stdout == b'~/logs: ~/bench\\n/Users/fixtureX stays\\n'
+print('Literal replacement handled repeated paths and regex punctuation on stdin.')
+PY" in ~/Development/AI/Qwen4
+ succeeded in 0ms:
+Literal replacement handled repeated paths and regex punctuation on stdin.
+
+apply patch
+patch: completed
+~/Development/AI/Qwen4/logs/codex-scripts.md
+diff --git a/logs/codex-scripts.md b/logs/codex-scripts.md
+index 3f44a6cc3f00edb5b57e48914a97c37530adb01e..90972142bfc8a634722bb1a10adf3f2da49fdba6
+--- a/logs/codex-scripts.md
++++ b/logs/codex-scripts.md
+@@ -14,3 +14,20 @@
+ | 4. Teardown | Both previews exited 0. Checked the exact target list, sizes, process match and free disk output. Inspected the guarded deletion, uninstall and logout branches. | PASS |
+ | 5. Shell conventions | `/bin/bash -n` passed for all seven shell scripts and the Terminal launcher. All four new scripts are executable. | PASS |
+ | 6. Retire test launcher | Confirmed `scripts/serve-test.sh` was removed and both tracked server run logs were present and unchanged. | PASS |
++
++## Fix round 1
++
++`/bin/bash -n` passed for all eight shell scripts and the Terminal launcher. ShellCheck was unavailable. All cleanup and sanitization runs used preview mode. No install, network request, build, download, server launch or commit was performed.
++
++| ID | fixed? | how checked |
++|---|---|---|
++| F1 | Yes | From `/`, a symlinked teardown preview listed the real repo's targets. A copied script in a foreign folder exited 1 before listing any path. |
++| F2 | Yes | Compared exact preview target sets. The default listed four repo directories and two model-cache paths. `--global` added the four OpenCode directories, the uv uninstall and the shared-use warning. `--logout` alone added only the logout action. |
++| F3 | Yes | Inspected the SDK-directory guard around the Command Line Tools override. The build script passed syntax checking. |
++| F4 | Yes | Inspected the apply branch. It checks for `hf` and handles a nonzero logout with a warning before continuing cleanup. |
++| F5 | Yes | The sanitizer preview listed 11 matching files. Tested its literal substitution on standard input with repeated paths and regex punctuation. The sanitizer was never applied to logs or benchmarks. |
++| F6 | Yes | Dry runs selected an external cache via `HF_HOME` and gave `HF_HUB_CACHE` precedence when both were set. Root, relative, traversal and symlink-parent cache paths were refused. |
++| F7 | Yes | untested. The off branch now specifies top-k 20 and min-p 0.0. Explicit THINKING values must be `on` or `off`. |
++| F8 | Yes | untested. For a custom port, chat prints the required `config/opencode.json` baseURL. Removed the inline config override. |
++| F9 | Yes | With `QUANT=NOPE`, a nonnumeric PORT and a negative CTX each exited 1 with the corresponding validation message. Defaults reached the expected missing-shard message. |
++| F10 | Yes | Checked the build, download and monitor timestamp formats. With `TZ=UTC`, the date format printed UTC. Verified the optional `LLAMA_REF=0a06981` pin against the full commit ID in the local clone. |
+diff --git a/scripts/build-llama.sh b/scripts/build-llama.sh
+index 601371ad09383e0f69128d66994fba086e94b64f..9df8af23acfde03988bca989df91b0c4e77f3828
+--- a/scripts/build-llama.sh
++++ b/scripts/build-llama.sh
+@@ -4,14 +4,26 @@
+ cd "$(dirname "$0")/.."
+ # Xcode 26.2 is active but the Command Line Tools ship the macOS 27.2 SDK; mixing them breaks the linker.
+ # Use the Command Line Tools toolchain for this build only (no system change).
+-export DEVELOPER_DIR=/Library/Developer/CommandLineTools
+-echo "=== llama.cpp build started $(date '+%H:%M:%S MYT') ==="
++if [[ -d /Library/Developer/CommandLineTools/SDKs ]]; then
++  export DEVELOPER_DIR=/Library/Developer/CommandLineTools
++fi
++echo "=== llama.cpp build started $(date '+%H:%M:%S %Z') ==="
+ if [ ! -d llama.cpp ]; then git clone --depth 1 https://github.com/ggml-org/llama.cpp; fi
+ cd llama.cpp
++if [[ -n ${LLAMA_REF:-} ]]; then
++  ref=$LLAMA_REF
++  # A shallow fetch needs the full ID when the recorded build is no longer master.
++  if [[ $ref == 0a06981 ]]; then ref=0a069810e605f3d5486bfea489164dba46647614; fi
++  if ! commit=$(git rev-parse --verify --quiet --end-of-options "${ref}^{commit}"); then
++    git fetch --depth 1 origin "$ref"
++    commit=$(git rev-parse --verify 'FETCH_HEAD^{commit}')
++  fi
++  git checkout --detach "$commit"
++fi
+ rm -rf build
+ git log -1 --format='commit %h  %cd  %s'
+ cmake -B build -DBUILD_SHARED_LIBS=OFF -DGGML_METAL=ON -DLLAMA_CURL=ON -DCMAKE_BUILD_TYPE=Release
+ cmake --build build --config Release -j "$(sysctl -n hw.ncpu)" --target llama-server llama-cli llama-bench llama-gguf-split
+-echo "=== build ended $(date '+%H:%M:%S MYT') exit 0 ==="
++echo "=== build ended $(date '+%H:%M:%S %Z') exit 0 ==="
+ ls -la build/bin
+ ./build/bin/llama-server --version
+diff --git a/scripts/chat.sh b/scripts/chat.sh
+index 5cc1d8e445d5016125176a3ca10c0630abf4e6f3..e6fd9101454095fcd88e48bc3fd3940e3d028e68
+--- a/scripts/chat.sh
++++ b/scripts/chat.sh
+@@ -9,6 +9,9 @@
+   exit 1
+ fi
+ api="http://127.0.0.1:$port/v1"
++if [[ $port != 9931 ]]; then
++  printf 'For PORT=%s, edit config/opencode.json baseURL to %s.\n' "$port" "$api" >&2
++fi
+ if ! curl --noproxy '*' -fsS --max-time 5 "$api/models" >/dev/null; then
+   printf 'No server answered at %s/models. Run PORT=%q scripts/start-server.sh.\n' "$api" "$port" >&2
+   exit 1
+@@ -22,9 +25,6 @@
+   fi
+ fi
+ export OPENCODE_CONFIG="$PWD/config/opencode.json"
+-if [[ $port != 9931 ]]; then
+-  export OPENCODE_CONFIG_CONTENT="{\"provider\":{\"llama.cpp\":{\"options\":{\"baseURL\":\"$api\"}}}}"
+-fi
+ mkdir -p playground
+ cd playground
+ exec "$client" "$@"
+diff --git a/scripts/download-model.sh b/scripts/download-model.sh
+index 4c521c4014e412f8b1f57970e8ca65eb2ed85aad..a1d77765061b7842ea106ccd04e2f1e0c3cf4a11
+--- a/scripts/download-model.sh
++++ b/scripts/download-model.sh
+@@ -6,11 +6,11 @@
+ # The Xet transfer backend stalled on this Mac (150 KB in a minute). Plain HTTPS did ~25 MB/s, so turn Xet off.
+ export HF_HUB_DISABLE_XET=1
+ QUANT="${1:-UD-Q4_K_XL}"
+-echo "=== download $QUANT started $(date '+%H:%M:%S MYT') ==="
++echo "=== download $QUANT started $(date '+%H:%M:%S %Z') ==="
+ # Two separate calls: a second name after --include is read as a filename and the pattern is ignored.
+ hf download unsloth/Qwen4-35B-A3B-GGUF mmproj-F16.gguf --local-dir models/Qwen4-35B-A3B-GGUF || exit 1
+ rc=0
+ hf download unsloth/Qwen4-35B-A3B-GGUF --include "$QUANT/*" --local-dir models/Qwen4-35B-A3B-GGUF || rc=$?
+-echo "=== download ended $(date '+%H:%M:%S MYT') exit $rc ==="
++echo "=== download ended $(date '+%H:%M:%S %Z') exit $rc ==="
+ du -sh models/Qwen4-35B-A3B-GGUF/* || true
+ exit "$rc"
+diff --git a/scripts/monitor.sh b/scripts/monitor.sh
+index 642a31301cd4913302ba1467e0d40e717d54235b..e43f633a795648b212b93949e2f6fd13adffa55d
+--- a/scripts/monitor.sh
++++ b/scripts/monitor.sh
+@@ -4,7 +4,7 @@
+ cd "$(dirname "$0")/.." || exit 1
+ while true; do
+   clear
+-  date "+%H:%M:%S MYT"
++  date "+%H:%M:%S %Z"
+   echo
+   memory_pressure | grep -E "System-wide memory free percentage"
+   sysctl -n vm.swapusage | sed 's/^/swap: /'
+diff --git a/scripts/sanitize-logs.sh b/scripts/sanitize-logs.sh
+new file mode 100644
+index 0000000000000000000000000000000000000000..22872d0f8a7a6e596d5033d9f2910ab76b9eb369
+--- /dev/null
++++ b/scripts/sanitize-logs.sh
+@@ -0,0 +1,39 @@
++#!/bin/bash
++# Preview home-path replacements in logs and benchmarks. Use --yes to apply.
++set -euo pipefail
++cd "$(dirname "$0")/.."
++
++apply=0
++if (( $# )); then
++  if [[ $# != 1 || $1 != --yes ]]; then
++    echo "Usage: $0 [--yes]" >&2
++    exit 2
++  fi
++  apply=1
++fi
++if [[ ${HOME:-} != /* || -z ${HOME//\//} ]]; then
++  echo 'HOME must be an absolute path other than root.' >&2
++  exit 1
++fi
++if [[ -L logs || -L bench ]]; then
++  echo 'Refusing to follow a symlinked logs or bench directory.' >&2
++  exit 1
++fi
++
++if (( ! apply )); then echo 'Dry run. Pass --yes to replace matching home paths.'; fi
++export LC_ALL=C
++shopt -s nullglob
++for file in logs/*.log logs/*.md bench/*; do
++  [[ -f $file && ! -L $file ]] || continue
++  if grep -Fq -e "$HOME" "$file"; then
++    if (( apply )); then
++      perl -pi -e 's/\Q$ENV{HOME}\E/~/g' -- "$file"
++      printf 'Sanitized %s\n' "$file"
++    else
++      printf 'Would sanitize %s\n' "$file"
++    fi
++  else
++    status=$?
++    (( status == 1 )) || exit "$status"
++  fi
++done
+diff --git a/scripts/start-server.sh b/scripts/start-server.sh
+index 98bf9504e8c48fd6eb2fd9479e9352e97d97fe13..b5065086380ba2fb031c0396a2cc59983da4b11d
+--- a/scripts/start-server.sh
++++ b/scripts/start-server.sh
+@@ -7,8 +7,22 @@
+ models=models/Qwen4-35B-A3B-GGUF
+ quant=${QUANT:-UD-Q4_K_XL}
+ port=${PORT:-9931}
++ctx=${CTX:-32768}
++thinking=${THINKING-on}
+ projector=$models/mmproj-F16.gguf
+ 
++if [[ ! $port =~ ^[0-9]+$ ]]; then
++  echo 'PORT must be a numeric TCP port.' >&2
++  exit 1
++fi
++if [[ ! $ctx =~ ^[0-9]+$ ]]; then
++  echo 'CTX must be a numeric context size.' >&2
++  exit 1
++fi
++if [[ $thinking != on && $thinking != off ]]; then
++  echo 'THINKING must be on or off.' >&2
++  exit 1
++fi
+ if [[ ! -f $server || ! -x $server ]]; then
+   echo "Missing executable $server. Run scripts/build-llama.sh." >&2
+   exit 1
+@@ -28,9 +42,9 @@
+   args+=(--mmproj "$projector")
+ fi
+ args+=(--load-mode mmap --lazy-mode on -ot per_layer_token_embd=CPU
+-       -c "${CTX:-32768}" --alias qwen4-35b-a3b --host 127.0.0.1 --port "$port")
+-if [[ ${THINKING:-on} == off ]]; then
+-  args+=(--reasoning off --temp 0.7 --top-p 0.8 --presence-penalty 1.5)
++       -c "$ctx" --alias qwen4-35b-a3b --host 127.0.0.1 --port "$port")
++if [[ $thinking == off ]]; then
++  args+=(--reasoning off --temp 0.7 --top-p 0.8 --top-k 20 --min-p 0.0 --presence-penalty 1.5)
+ else
+   args+=(--temp 1.0 --top-p 0.95 --top-k 20 --min-p 0.0)
+ fi
+diff --git a/scripts/teardown.sh b/scripts/teardown.sh
+index 721111bef379d09592dc368819c0c67e30714d78..e0bb1aefe1ec3614f43e105ea07524abbdd79b50
+--- a/scripts/teardown.sh
++++ b/scripts/teardown.sh
+@@ -1,31 +1,43 @@
+ #!/bin/bash
+ # Preview project cleanup, or stop the local server and remove the listed items with --yes.
+ set -euo pipefail
+-cd "$(dirname "$0")/.."
++script=$(readlink -f "${BASH_SOURCE[0]}")
++cd "$(dirname "$script")/.."
+ 
+ apply=0
++global=0
+ logout=0
+ for option in "$@"; do
+   case $option in
+     --yes) apply=1 ;;
++    --global) global=1 ;;
+     --logout) logout=1 ;;
+-    *) echo "Usage: $0 [--yes] [--logout]" >&2; exit 2 ;;
++    *) echo "Usage: $0 [--yes] [--global] [--logout]" >&2; exit 2 ;;
+   esac
+ done
+ 
+ fail() { echo "$*" >&2; exit 1; }
+ repo=$(pwd -P)
++[[ -f $repo/scripts/teardown.sh && -f $repo/config/opencode.json && -f $repo/scripts/start-server.sh ]] ||
++  fail "Not the qwen4-on-mac folder: $repo"
+ [[ ${HOME:-} == /* && -d $HOME ]] || fail 'HOME must be an existing absolute directory.'
+ user_home=$(cd "$HOME" && pwd -P)
+ [[ $user_home != / && $repo != / && $repo != "$user_home" ]] || fail 'Unsafe project or home directory.'
+ export PATH="$HOME/.local/bin:$PATH"
+ 
+-hf_cache="$user_home/.cache/huggingface/hub"
++hf_cache=${HF_HUB_CACHE:-${HF_HOME:-$user_home/.cache/huggingface}/hub}
++# Normalize separators before comparing paths. Refuse traversal and root caches.
++while [[ $hf_cache == *//* ]]; do hf_cache=${hf_cache//\/\//\/}; done
++hf_cache=${hf_cache%/}
++[[ $hf_cache == /* && $hf_cache/ != */../* && $hf_cache/ != */./* ]] ||
++  fail "Unsafe Hugging Face cache path: $hf_cache"
+ hf_model=models--unsloth--Qwen4-35B-A3B-GGUF
+ targets=("$repo/llama.cpp" "$repo/models" "$repo/tools" "$repo/playground"
+-         "$user_home/.config/opencode" "$user_home/.local/share/opencode"
+-         "$user_home/.cache/opencode" "$user_home/.local/state/opencode"
+          "$hf_cache/$hf_model" "$hf_cache/.locks/$hf_model")
++if (( global )); then
++  targets+=("$user_home/.config/opencode" "$user_home/.local/share/opencode"
++            "$user_home/.cache/opencode" "$user_home/.local/state/opencode")
++fi
+ 
+ # Only the literal targets above may reach rm. A link at the leaf can be
+ # unlinked safely, but a link higher up could redirect removal elsewhere.
+@@ -35,8 +47,8 @@
+      $user_home != "$path/"* && $path != "$repo" && $repo != "$path/"* ]] ||
+     fail "Unsafe cleanup path: $path"
+   parent=${path%/*}
+-  while [[ $parent != "$repo" && $parent != "$user_home" ]]; do
+-    [[ -n $parent && ! -L $parent ]] || fail "Unsafe parent of $path: $parent"
++  while [[ -n $parent && $parent != "$repo" && $parent != "$user_home" ]]; do
++    [[ ! -L $parent ]] || fail "Unsafe parent of $path: $parent"
+     parent=${parent%/*}
+   done
+ }
+@@ -66,6 +78,7 @@
+ }
+ 
+ if (( apply )); then echo 'Applying teardown.'; else echo 'Dry run. Pass --yes to apply.'; fi
++if (( global )); then echo 'These are shared with any other OpenCode/hf use on this Mac'; fi
+ echo 'Free disk before:'
+ df -h "$repo"
+ for path in "${targets[@]}"; do
+@@ -74,12 +87,14 @@
+   printf 'Remove %s  [%s]\n' "$path" "$size"
+ done
+ 
+-uv_dir=${UV_TOOL_DIR:-${XDG_DATA_HOME:-$user_home/.local/share}/uv/tools}
+-if command -v uv >/dev/null; then uv_dir=$(uv tool dir); fi
+-hf_tool="$uv_dir/huggingface-hub"
+-size=$(size_of "$hf_tool")
+ if (( logout )); then echo 'Run hf auth logout'; fi
+-printf 'Run uv tool uninstall huggingface-hub  [%s at %s]\n' "$size" "$hf_tool"
++if (( global )); then
++  uv_dir=${UV_TOOL_DIR:-${XDG_DATA_HOME:-$user_home/.local/share}/uv/tools}
++  if command -v uv >/dev/null; then uv_dir=$(uv tool dir); fi
++  hf_tool="$uv_dir/huggingface-hub"
++  size=$(size_of "$hf_tool")
++  printf 'Run uv tool uninstall huggingface-hub  [%s at %s]\n' "$size" "$hf_tool"
++fi
+ 
+ if [[ -L $repo/llama.cpp || -L $repo/llama.cpp/build || -L $repo/llama.cpp/build/bin || -L $server ]]; then
+   fail "Cannot verify server ownership through a symlink: $server"
+@@ -106,8 +121,10 @@
+     current=$(server_pids)
+     [[ -z $current ]] || fail 'Project server is still running. Cleanup stopped.'
+   fi
+-  if (( logout )); then hf auth logout; fi
+-  if [[ -d $hf_tool ]]; then uv tool uninstall huggingface-hub; fi
++  if (( logout )) && command -v hf >/dev/null; then
++    hf auth logout || echo 'hf logout failed, continuing' >&2
++  fi
++  if (( global )) && [[ -d $hf_tool ]]; then uv tool uninstall huggingface-hub; fi
+   for path in "${targets[@]}"; do
+     check_target "$path"
+     rm -rf -- "$path"
+
+exec
+/bin/bash -lc 'git diff --check' in ~/Development/AI/Qwen4
+ succeeded in 0ms:
+exec
+/bin/bash -lc "python3 - <<'PY'
+from pathlib import Path
+import re
+log=Path('logs/codex-scripts.md').read_text().split('## Fix round 1\\n')[1]
+rows = re.findall(r'"'^'"\\| (F\\d+) \\| Yes \\| (.+) \\|"'$'"', log, re.M)
+assert [r[0] for r in rows] == [f'F{i}' for i in range(1,11)]
+assert all('untested' in rows[i-1][1] for i in [7,8])
+assert log.rstrip().endswith(rows[-1][1]+' |')
+print('Final findings table verified: F1–F10, F7 and F8 marked untested.')
+PY" in ~/Development/AI/Qwen4
+ succeeded in 0ms:
+Final findings table verified: F1–F10, F7 and F8 marked untested.
+
+codex
+Fixed F1–F10 and appended the **Fix round 1** findings table to [logs/codex-scripts.md](~/Development/AI/Qwen4/logs/codex-scripts.md). F7 and F8 are marked **untested**, as requested.
+
+Dry runs confirmed that teardown defaults to repo-local items and the Qwen4 cache. `--global` adds the four OpenCode directories, the hf uv tool, and the shared-use warning. The new sanitizer preview found 11 matching files and left them untouched.
+
+Bash syntax checks passed for all eight shell scripts and the Terminal launcher. ShellCheck was unavailable. No server was started, and no install, network request, destructive run, or commit was performed.
+tokens used
+53,024
+Fixed F1–F10 and appended the **Fix round 1** findings table to [logs/codex-scripts.md](~/Development/AI/Qwen4/logs/codex-scripts.md). F7 and F8 are marked **untested**, as requested.
+
+Dry runs confirmed that teardown defaults to repo-local items and the Qwen4 cache. `--global` adds the four OpenCode directories, the hf uv tool, and the shared-use warning. The new sanitizer preview found 11 matching files and left them untouched.
+
+Bash syntax checks passed for all eight shell scripts and the Terminal launcher. ShellCheck was unavailable. No server was started, and no install, network request, destructive run, or commit was performed.
+=== ended 17:35:27 MYT exit 0 ===

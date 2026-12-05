@@ -1,0 +1,2 @@
+prompt 51 tok @ 64.8 tok/s | output 214 tok @ 49.5 tok/s | wall 5.1s | thinking=off
+prompt 23 tok @ 98.0 tok/s | output 78 tok @ 37.4 tok/s | wall 2.3s | thinking=off

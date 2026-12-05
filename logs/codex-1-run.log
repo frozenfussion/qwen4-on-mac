@@ -1,0 +1,2333 @@
+WARNING: This thread is configured to ask a human for approval. `codex exec` runs non-interactively and immediately rejects approval requests it receives.
+- To review requests yourself, run this turn from the TUI.
+- To change the thread's saved reviewer, pass `--config 'approvals_reviewer="auto_review"'` to `codex exec resume`.
+- To disable approval prompts for this and future turns, pass `--config 'approval_policy="never"'` to `codex exec resume`.
+OpenAI Codex v0.174.0
+--------
+workdir: ~/Development/AI/Qwen4
+model: gpt-6.2-astra
+provider: openai
+approval: on-request
+sandbox: workspace-write [workdir, /tmp, $TMPDIR]
+reasoning effort: high
+reasoning summaries: none
+session id: 01a2457f-fdbb-7e03-8b00-ec1bf2052d1a
+--------
+user
+Read specs/2026-12-05-scripts-spec.md and LOG.md in this repo, then implement the spec exactly. Follow its 'Codex working rules' section strictly (no installs, no network, no destructive runs, no commit). Finish with the requirements table in logs/codex-scripts.md.
+codex
+I’ll read the spec and LOG.md first, then use the spec’s working rules to guide implementation and verification.
+exec
+/bin/bash -lc 'cat specs/2026-12-05-scripts-spec.md' in ~/Development/AI/Qwen4
+ succeeded in 0ms:
+# Spec: user-facing scripts for qwen4-on-mac (2026-12-05)
+
+## Why
+The repo is a public how-to for running Unsloth's Qwen4-35B-A3B GGUF on an Apple Silicon Mac with llama.cpp and chatting through the llama-server web UI and OpenCode. The working commands are proven (see LOG.md and scripts/serve-test.sh). Readers need a few clean scripts that repeat exactly what worked, and a teardown that removes everything.
+
+## Already exists (keep, may lightly tidy, do not change behaviour)
+- scripts/build-llama.sh: shallow clone of llama.cpp master, Metal build. Uses DEVELOPER_DIR=/Library/Developer/CommandLineTools (needed on this Mac: Xcode 26.2 linker vs macOS 27.2 SDK). 
+- scripts/download-model.sh: hf download with HF_HUB_DISABLE_XET=1, two separate calls (mmproj, then quant folder).
+- scripts/quick-test.py, scripts/monitor.sh, config/opencode.json.
+
+## Requirements
+1. scripts/start-server.sh: starts llama-server in the foreground with the proven flags:
+   `-m <shard 1> --mmproj <mmproj-F16> --load-mode mmap --lazy-mode on -ot per_layer_token_embd=CPU -c $CTX --alias qwen4-35b-a3b --host 127.0.0.1 --port $PORT --temp 1.0 --top-p 0.95 --top-k 20 --min-p 0.0 --spec-type draft-mtp --spec-draft-n-max 2`.
+   Env overrides: QUANT (default UD-Q4_K_XL; finds the -00001-of-* shard in models/Qwen4-35B-A3B-GGUF/$QUANT), CTX (default 32768), PORT (default 9931), NO_MTP=1 drops the two --spec flags, NO_VISION=1 drops --mmproj, THINKING=off adds `--reasoning off --temp 0.7 --top-p 0.8 --presence-penalty 1.5` instead of the thinking sampling values. Clear error if the binary or model is missing, telling the user which script to run. Prints the URL of the web chat.
+2. scripts/chat.sh: runs OpenCode from tools/node_modules/.bin/opencode (or `opencode` on PATH if the local one is missing) with OPENCODE_CONFIG pointing at config/opencode.json, working dir playground/ (created if missing). Checks the server answers on http://127.0.0.1:${PORT:-9931}/v1/models first and says to run start-server.sh if not.
+3. scripts/install-tools.sh: installs the helpers locally, nothing global: `uv tool install 'huggingface_hub[hf_xet]'` (if `hf` missing) and `npm install --prefix tools opencode-ai@1.19.6`. Checks uv, npm, cmake, git exist and says how to get them if not. Does not use brew install (it upgrades shared packages).
+4. scripts/teardown.sh: removes everything this project added. DRY RUN by default (prints what it would delete and the size of each); `--yes` actually deletes. Items: Qwen4-local folders llama.cpp/, models/, tools/, playground/; OpenCode's ~/.config/opencode, ~/.local/share/opencode, ~/.cache/opencode, ~/.local/state/opencode; `uv tool uninstall huggingface-hub`; any HF cache for unsloth/Qwen4-35B-A3B-GGUF under ~/.cache/huggingface/hub. Stops a running llama-server started from this folder first. Optional `--logout` also runs `hf auth logout` and `gh auth logout` is NOT touched. Never deletes LOG.md, logs/, bench/, scripts/, config/, specs/, README.md, .git. Never uses sudo. Uses `rm -rf` only on exact, absolute, checked paths (refuse empty or "/" or $HOME). Prints free disk before and after.
+5. All scripts: `#!/bin/bash`, `set -euo pipefail` where safe, `cd "$(dirname "$0")/.."`, short header comment, work from any current directory, no hard-coded /Users/<name> paths, shellcheck-clean.
+6. Remove scripts/serve-test.sh once start-server.sh covers it (keep its run logs).
+
+## Must not change
+config/opencode.json values, LOG.md, logs/, bench/, installed.md, the working flags above.
+
+## Codex working rules
+Only edit files inside this repo. No sudo, no installs, no network, do not run the scripts that delete or download (teardown with --yes, download-model.sh, build-llama.sh). You MAY run `bash -n` and `shellcheck` if present, and teardown.sh in dry-run mode, and start-server.sh with a missing-model QUANT to check the error. Do not commit. Write a short factual log to logs/codex-scripts.md with what you changed and real check results, ending with a table of the requirements 1-6 and PASS/FAIL.
+
+## Acceptance
+- `bash -n` passes on every script; shellcheck clean if available.
+- `./scripts/teardown.sh` (dry run) lists all items with sizes and deletes nothing.
+- `QUANT=NOPE ./scripts/start-server.sh` exits non-zero with a helpful message.
+- start-server.sh run as-is produces exactly the proven flag set (echo the command before exec).
+
+## Out of scope
+README (written separately), the blog, GitHub publishing.
+
+exec
+/bin/bash -lc 'cat LOG.md' in ~/Development/AI/Qwen4
+ succeeded in 0ms:
+# Qwen4 on Mac: running log
+
+Goal: run Unsloth's Qwen4-35B-A3B GGUF locally on a MacBook Pro (M3 Pro, 36 GB unified memory), chat with it (llama-server web UI + OpenCode), log every step for a blog post on faysalaziz.com, publish a public repo `qwen4-on-mac`, then tear everything down.
+
+---
+
+## STANDING RULES (set by Faysal, 2026-12-05 16:31 MYT)
+
+1. Log every step here as it happens, with the time in MYT. Tables for results.
+2. Everything runs visibly in tmux session `qwen4` (open it with `Watch Qwen4.command`). Nothing hidden.
+3. Faysal does all logins himself with device codes in the SHELL tile. No token or password ever goes in a log, the chat or the repo.
+4. Do not touch the Windows desktop or the Chrome browser (another Claude is working there).
+5. Every install is recorded in `installed.md` so teardown can remove all of it. Teardown at the end is mandatory.
+6. README and blog text: Faysal's voice. Gen X casual, no emojis, never em dashes, "..." for pauses.
+7. Codex (best model, high reasoning) writes scripts; Claude Code reviews. Both in visible tiles.
+
+## Project facts
+
+| Fact | Value |
+|---|---|
+| Machine | MacBook Pro, Apple M3 Pro, 36 GB unified memory, macOS 27.2.1 |
+| Free disk at start | ~175 GB |
+| GPU wired limit | `iogpu.wired_limit_mb = 0` (macOS default) |
+| Model | unsloth/Qwen4-35B-A3B-GGUF, quant UD-Q4_K_XL (36.2 GB, 2 shards). Fallback UD-IQ4_XS (32 GB) |
+| Runtime | llama.cpp `llama-server`, built from master (Qwen4 support from PR #33626) |
+| Front ends | llama-server built-in web chat; OpenCode via OpenAI-compatible /v1 |
+| Public repo | github.com/frozenfussion/qwen4-on-mac |
+| Already on the Mac before we started | brew, tmux, git, cmake, uv, node/npm, Xcode, gh (login broken) |
+| Sources | https://unsloth.ai/docs/models/qwen4 ; https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF ; https://opencode.ai/docs/en/providers/ |
+
+---
+
+## 2026-12-05: Planning (read-only)
+
+- 16:00 Faysal asked: try Qwen4 35B (Unsloth GGUF) on this 36 GB Mac, tidy folders, a chat app (maybe OpenCode), log every step for a blog, public repo, then tear down.
+- 16:00 Checked: `Development/AI/Qwen4` existed and was empty. Codex CLI, Claude Code CLI, OpenCode, Ollama, LM Studio, llama.cpp not installed.
+- 16:0x Research: Qwen4-35B-A3B released 4 Dec 2026, Apache 2.0, MoE 35B total / 3B active, 1M context, vision, thinking modes. Unsloth memory table: 4-bit needs ~21-25 GB because the "engram" n-gram table can stay on SSD (mmap).
+- 16:29 Faysal: Q4_K_XL OK "as long as it fits". Asked why not Q4_K_M. Answer: UD-Q4_K_M 35.2 GB vs UD-Q4_K_XL 36.2 GB, only XL has published quality numbers (KLD 0.0375, top-1 93.2%) and it's Unsloth's Mac pick.
+- 16:29 Faysal: use both Codex (lots of credit, best model) and Claude Code. Log in to HF before downloading. Device-code logins. Don't touch the Windows desktop / Chrome.
+- 16:30 Watch method: Mac Terminal app, double-click `Watch Qwen4.command`.
+- 16:31 Repo name: `qwen4-on-mac`. README full instructions in Faysal's voice.
+- 16:31 Faysal: "go. Remember, log everything, and also we have to tear down everything after we are done."
+
+---
+
+## 2026-12-05: Build day
+- 16:32 Folder layout created: LOG.md, installed.md, .gitignore, logs/, scripts/, config/, bench/, blog/screenshots/, models/ (git-ignored). `Watch Qwen4.command` added for Faysal.
+- 16:32 tmux session `qwen4` started with 4 titled tiles: SHELL, SERVER, OPENCODE, MONITOR. Each tile's output is also saved to logs/tile-*.log. MONITOR runs scripts/monitor.sh (memory pressure, swap, top memory users every 5 s).
+- 16:35 Tried `brew install hf`. Brew wanted to also upgrade 9 shared packages (openssl, sqlite, xz...) and warned Xcode 26.2 is "outdated" (wants 27.0). Said no: upgrades can't be cleanly torn down later.
+- 16:35 Installed hf CLI 2.6.0 with `uv tool install 'huggingface_hub[hf_xet]'` instead. Isolated, one-line uninstall. Recorded in installed.md.
+- 16:35 Waiting for Faysal to run `hf auth login` (device code) in the SHELL tile.
+- 16:35 Started llama.cpp build (scripts/build-llama.sh, shallow clone of master, Metal on) in the SERVER tile. Output in logs/build-llama.log.
+- 16:36 Build attempt 1 FAILED in 10 s at the CMake compiler check: `ld: tapi error: malformed file ... MacOSX27.2.sdk ... unknown architecture arm64e.x1-macos`. Cause: xcode-select points at Xcode 26.2 (old linker), but clang picks the Command Line Tools' macOS 27.2 SDK, which the old linker can't read. Log kept as logs/build-llama-attempt1-failed.log. llama.cpp master at commit 0a06981 (5 Dec 2026, "qwen4exp : normalize the MTP hidden input...").
+- 16:36 Fix: build with `DEVELOPER_DIR=/Library/Developer/CommandLineTools` (Apple clang 21, ld-27106.1), set inside the build script only. No system setting changed. Test compile+link OK. Build attempt 2 started.
+- 16:37 Build attempt 2 OK in about 90 s. llama-server, llama-cli, llama-bench, llama-gguf-split in llama.cpp/build/bin. `llama-server --version`: commit 0a06981, AppleClang 21.0.0.
+- 16:39 Flags check on this build: --load-mode, --lazy-mode, -ot, --moe-cache-mib, --ple, --spec-type draft-mtp, --reasoning, --mmproj all exist. Default port is 9931. Built-in chat UI ("Llama Chat") on by default.
+- 16:39 File sizes on HF for UD-Q4_K_XL: shard 1 = 24.72 GB (the model), shard 2 = 11.52 GB (the engram n-gram table, same size as engram IQ4_NL). So about 25 GB has to sit in GPU memory; the 11.5 GB engram can stay on the SSD with --lazy-mode on. Will also grab mmproj-F16.gguf (0.9 GB) for image input.
+- 16:39 Faysal logged in to Hugging Face with the device code (`hf auth whoami` shows his user). No token in any log.
+- 16:40 Download started in the SHELL tile: scripts/download-model.sh -> models/Qwen4-35B-A3B-GGUF (UD-Q4_K_XL 2 shards + mmproj-F16.gguf, ~37 GB). Output in logs/download.log.
+- 16:41 Gotcha: `hf download repo --include "UD-Q4_K_XL/*" "mmproj-F16.gguf"` treats the second name as a filename and IGNORES the --include pattern (UserWarning), so only mmproj downloaded. Fixed the script to do two separate calls. Restarted at 16:44 (mmproj already there, so it's skipped).
+- 16:46 Download attempt 2 stalled: the file sat at 402 MB with zero growth. Stopped it.
+- 16:47 Attempt 3 also crawled: 150 KB in a minute. Raw speed test with curl to the same HF file: ~25 MB/s. So the network is fine and the problem is HF's Xet transfer backend on this Mac.
+- 16:49 Fix: `HF_HUB_DISABLE_XET=1` in scripts/download-model.sh (plain HTTPS). Attempt 4 running at ~21 MB/s, so ~30 min for 36 GB. mmproj-F16.gguf (0.9 GB) already done.
+- 16:50 `brew install opencode` would also upgrade the shared pcre2 package, so skipped brew again.
+- 16:50 Installed OpenCode 1.19.6 (`opencode-ai`, the stable npm package per opencode.ai docs), Codex CLI 0.174.0 and Claude Code 2.1.337 with `npm install --prefix tools`, all inside the project folder (930 MB). Teardown = delete tools/. Ran in the OPENCODE tile.
+- 16:50 Login check: Codex = "Logged in using ChatGPT" (Faysal's existing login, nothing to do). Claude Code CLI = not logged in. Codex models on his account: best is gpt-6.2-astra ("most capable model for complex coding"); will use it with high reasoning.
+- 16:51 Wrote config/opencode.json (provider "llama.cpp" via @ai-sdk/openai-compatible, baseURL http://127.0.0.1:9931/v1, model id qwen4-35b-a3b = llama-server --alias, context 64K). Format from opencode.ai/docs/en/providers. OpenCode will be pointed at it with OPENCODE_CONFIG so nothing goes in ~/.config. git init in Qwen4 (branch main) for the public repo.
+- 16:51 Faysal logged in to Claude Code (subscription login, browser approve). Claude Code CLI ready for reviews. Exited it in the OPENCODE tile. Download at 1.9 GB.
+- 16:52 Small slip (mine): after login I typed a shell line into the still-open Claude Code prompt; it just answered that there was nothing to run. Interrupted, exited with /exit. Lesson: check the tile is back at the shell prompt before typing.
+- 17:12 Download finished in 23 min (16:49 to 17:12). Shard 1 24,719,106,144 bytes, shard 2 11,520,258,240 bytes, mmproj-F16 899,283,200 bytes, all matching HF. 138 GB disk left.
+- 17:12 Run 1 in SERVER tile: scripts/serve-test.sh (Unsloth flags: --load-mode mmap --lazy-mode on -ot per_layer_token_embd=CPU, temp 1.0 / top-p 0.95 / top-k 20, ctx 32768, mmproj-F16 for images, alias qwen4-35b-a3b, 127.0.0.1:9931). Model loaded in about 27 s. Warnings only: MTP layer (blk.40) unused because speculative decoding is off; "Qwen-VL models need >=1024 image tokens for grounding".
+- 17:14 It fits. Memory after load: wired 29.6 GB, compressor 4.2 GB, free 0.1 GB, macOS "free percentage" 9-11%, swap 384 MB (was 0). Tight but stable. llama-server's own CPU footprint only 2.5 GB, the rest is GPU buffers.
+- 17:14 First answers (scripts/quick-test.py):
+
+| Test | Thinking | Prompt speed | Output speed | Wall time |
+|---|---|---|---|---|
+| "What is a mixture-of-experts model?" | off | 36 tok @ 40.7 tok/s | 81 tok @ 29.8 tok/s | 3.6 s |
+| Bat and ball riddle | on | 61 tok @ 111.9 tok/s | 105 tok @ 30.4 tok/s | 4.0 s |
+
+  Got the riddle right (5 cents). Full output in bench/run1-ctx32k.txt.
+- 17:15 More run-1 numbers: Python Fibonacci (code, thinking off) 240 tok @ 30.4 tok/s. Long prompt 4,357 tok read at 493 tok/s, then 30.3 tok/s output. Output speed is a flat ~30 tok/s.
+- 17:16 Run 2: same flags + MTP speculative decoding `--spec-type draft-mtp --spec-draft-n-max 2` (Unsloth's tip; the MTP head is inside the GGUF). Reload took 3 s this time (files already in cache).
+
+| Test (thinking off) | Run 1 plain | Run 2 MTP | Gain |
+|---|---|---|---|
+| Fibonacci code | 30.4 tok/s | 49.5 tok/s | 1.6x |
+| MoE explanation (prose) | 29.8 tok/s | 37.4 tok/s | 1.25x |
+
+  Memory with MTP: free percentage 8%, swap 698 MB. Still fine. Keeping MTP on.
+- 17:18 OpenCode test (non-interactive, `opencode run` in Qwen4/playground with OPENCODE_CONFIG=config/opencode.json): "Create hello.py that prints the first 10 primes, run it, tell me the output." It wrote the file with the Write tool, ran `python3 hello.py` with the Bash tool, and reported [2, 3, 5, 7, 11, 13, 17, 19, 23, 29]. 45 s end to end. Tool calling works with the local model, no extra flags.
+- 17:18 Note: OpenCode makes ~/.config/opencode, ~/.local/share/opencode, ~/.cache/opencode, ~/.local/state/opencode on first run (born 16:49:28 when we checked its version). Added to installed.md for teardown.
+
+exec
+/bin/bash -lc "rg --files --hidden -g '"'!.git'"' -g '"'!node_modules'"' -g 'AGENTS.md'" in ~/Development/AI/Qwen4
+ exited 1 in 0ms:
+exec
+/bin/bash -lc 'git status --short --branch' in ~/Development/AI/Qwen4
+ succeeded in 1370ms:
+## main
+?? logs/codex-1-run.log
+?? specs/
+
+exec
+/bin/bash -lc 'cat config/opencode.json installed.md .gitignore' in ~/Development/AI/Qwen4
+ succeeded in 0ms:
+{
+  "$schema": "https://opencode.ai/config.json",
+  "provider": {
+    "llama.cpp": {
+      "npm": "@ai-sdk/openai-compatible",
+      "name": "llama-server (local)",
+      "options": {
+        "baseURL": "http://127.0.0.1:9931/v1"
+      },
+      "models": {
+        "qwen4-35b-a3b": {
+          "name": "Qwen4 35B-A3B UD-Q4_K_XL (local)",
+          "limit": {
+            "context": 65536,
+            "output": 16384
+          }
+        }
+      }
+    }
+  },
+  "model": "llama.cpp/qwen4-35b-a3b",
+  "small_model": "llama.cpp/qwen4-35b-a3b",
+  "autoupdate": false,
+  "share": "disabled"
+}
+# Installed for this project (teardown removes every line here)
+
+| Time (MYT) | What | How installed | Where | How to remove |
+|---|---|---|---|---|
+| 16:35 | hf CLI 2.6.0 (huggingface_hub[hf_xet]) | `uv tool install` (isolated, NOT brew: brew wanted to upgrade 9 shared packages) | ~/.local/share/uv/tools/huggingface-hub, ~/.local/bin/hf, ~/.local/bin/tiny-agents | `uv tool uninstall huggingface-hub` |
+| 16:36 | llama.cpp master (commit 0a06981), built from source | `git clone --depth 1` + cmake (scripts/build-llama.sh) | Qwen4/llama.cpp (496 MB) | delete Qwen4/llama.cpp |
+| 16:40 | Qwen4-35B-A3B UD-Q4_K_XL GGUF + mmproj-F16 (~37 GB) | hf download | Qwen4/models/Qwen4-35B-A3B-GGUF (+ HF cache metadata in Qwen4/models/.../.cache) | delete Qwen4/models |
+| 16:50 | OpenCode 1.19.6, Codex CLI 0.174.0, Claude Code 2.1.337 (npm, local to the project, no global install, no postinstall scripts run) | `npm install --prefix tools ...` | Qwen4/tools (930 MB) | delete Qwen4/tools |
+| 16:49 | OpenCode data folders (created by our first `opencode --version`, birth time 16:49:28) | automatic | ~/.config/opencode, ~/.local/share/opencode, ~/.cache/opencode, ~/.local/state/opencode | delete those 4 folders |
+| 17:17 | playground folder for OpenCode tests | mkdir | Qwen4/playground | delete Qwen4/playground |
+models/
+llama.cpp/
+*.gguf
+*.gguf_file
+.DS_Store
+logs/tile-*.log
+tools/
+playground/
+
+exec
+/bin/bash -lc 'cat scripts/*.sh' in ~/Development/AI/Qwen4
+ succeeded in 0ms:
+#!/bin/bash
+# Clone llama.cpp master and build it with Metal (on by default on Apple Silicon).
+set -o pipefail
+cd "$(dirname "$0")/.."
+# Xcode 26.2 is active but the Command Line Tools ship the macOS 27.2 SDK; mixing them breaks the linker.
+# Use the Command Line Tools toolchain for this build only (no system change).
+export DEVELOPER_DIR=/Library/Developer/CommandLineTools
+echo "=== llama.cpp build started $(date '+%H:%M:%S MYT') ==="
+if [ ! -d llama.cpp ]; then git clone --depth 1 https://github.com/ggml-org/llama.cpp; fi
+cd llama.cpp
+rm -rf build
+git log -1 --format='commit %h  %cd  %s'
+cmake -B build -DBUILD_SHARED_LIBS=OFF -DGGML_METAL=ON -DLLAMA_CURL=ON -DCMAKE_BUILD_TYPE=Release
+cmake --build build --config Release -j "$(sysctl -n hw.ncpu)" --target llama-server llama-cli llama-bench llama-gguf-split
+echo "=== build ended $(date '+%H:%M:%S MYT') exit $? ==="
+ls -la build/bin
+./build/bin/llama-server --version
+#!/bin/bash
+# Download Unsloth's Qwen4-35B-A3B UD-Q4_K_XL (2 shards, ~36 GB) plus the vision projector.
+set -o pipefail
+cd "$(dirname "$0")/.."
+export PATH="$HOME/.local/bin:$PATH"
+# The Xet transfer backend stalled on this Mac (150 KB in a minute). Plain HTTPS did ~25 MB/s, so turn Xet off.
+export HF_HUB_DISABLE_XET=1
+QUANT="${1:-UD-Q4_K_XL}"
+echo "=== download $QUANT started $(date '+%H:%M:%S MYT') ==="
+# Two separate calls: a second name after --include is read as a filename and the pattern is ignored.
+hf download unsloth/Qwen4-35B-A3B-GGUF mmproj-F16.gguf --local-dir models/Qwen4-35B-A3B-GGUF || exit 1
+hf download unsloth/Qwen4-35B-A3B-GGUF --include "$QUANT/*" --local-dir models/Qwen4-35B-A3B-GGUF
+rc=$?
+echo "=== download ended $(date '+%H:%M:%S MYT') exit $rc ==="
+du -sh models/Qwen4-35B-A3B-GGUF/*
+exit $rc
+#!/bin/bash
+# Prints memory pressure, swap and the biggest memory users every 5 seconds.
+while true; do
+  clear
+  date "+%H:%M:%S MYT"
+  echo
+  memory_pressure | grep -E "System-wide memory free percentage"
+  sysctl -n vm.swapusage | sed 's/^/swap: /'
+  echo
+  top -l 1 -o mem -n 5 -stats pid,command,mem,cpu | tail -6
+  sleep 5
+done
+#!/bin/bash
+# First test run of llama-server, Unsloth's recommended flags for thinking mode, local files.
+cd "$(dirname "$0")/.."
+MODEL=models/Qwen4-35B-A3B-GGUF/UD-Q4_K_XL/Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf
+CTX="${CTX:-32768}"
+EXTRA="$*"
+echo "=== llama-server start $(date '+%H:%M:%S MYT') ctx=$CTX extra='$EXTRA' ==="
+exec llama.cpp/build/bin/llama-server \
+  -m "$MODEL" \
+  --mmproj models/Qwen4-35B-A3B-GGUF/mmproj-F16.gguf \
+  --load-mode mmap --lazy-mode on -ot per_layer_token_embd=CPU \
+  -c "$CTX" \
+  --alias qwen4-35b-a3b \
+  --host 127.0.0.1 --port 9931 \
+  --temp 1.0 --top-p 0.95 --top-k 20 --min-p 0.0 \
+  $EXTRA
+
+exec
+/bin/bash -lc 'ls -la scripts' in ~/Development/AI/Qwen4
+ succeeded in 0ms:
+total 40
+drwxr-xr-x@  7 user  staff   224 Dec  5 17:15 .
+drwxr-xr-x  17 user  staff   544 Dec  5 17:18 ..
+-rwxr-xr-x@  1 user  staff   930 Dec  5 16:36 build-llama.sh
+-rwxr-xr-x@  1 user  staff   825 Dec  5 16:48 download-model.sh
+-rwxr-xr-x@  1 user  staff   334 Dec  5 16:32 monitor.sh
+-rwxr-xr-x@  1 user  staff  1226 Dec  5 17:15 quick-test.py
+-rwxr-xr-x@  1 user  staff   640 Dec  5 17:12 serve-test.sh
+
+exec
+/bin/bash -lc 'git ls-files' in ~/Development/AI/Qwen4
+ succeeded in 0ms:
+.gitignore
+LOG.md
+Watch Qwen4.command
+bench/memory-notes.txt
+bench/run1-ctx32k.txt
+bench/run2-mtp.txt
+config/opencode.json
+installed.md
+logs/build-llama-attempt1-failed.log
+logs/build-llama.log
+logs/download-attempt1-mmproj-only.log
+logs/download-attempt3-xet-stalled.log
+logs/download.log
+logs/npm-install.log
+logs/server-run1.log
+logs/server-run2-mtp.log
+scripts/build-llama.sh
+scripts/download-model.sh
+scripts/monitor.sh
+scripts/quick-test.py
+scripts/serve-test.sh
+
+exec
+/bin/bash -lc 'command -v shellcheck; uname -s; command -v lsof; ls -ld llama.cpp llama.cpp/build/bin/llama-server models tools playground; ls -l models/Qwen4-35B-A3B-GGUF/UD-Q4_K_XL' in ~/Development/AI/Qwen4
+ succeeded in 0ms:
+Darwin
+/usr/sbin/lsof
+drwxr-xr-x@ 63 user  staff      2016 Dec  5 16:36 llama.cpp
+-rwxr-xr-x@  1 user  staff  25000832 Dec  5 16:37 llama.cpp/build/bin/llama-server
+drwxr-xr-x@  3 user  staff        96 Dec  5 16:40 models
+drwxr-xr-x@  3 user  staff        96 Dec  5 17:18 playground
+drwxr-xr-x@  5 user  staff       160 Dec  5 16:49 tools
+total 70803456
+-rw-r--r--@ 1 user  staff  24719106144 Dec  5 17:05 Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf
+-rw-r--r--@ 1 user  staff  11520258240 Dec  5 17:12 Qwen4-35B-A3B-UD-Q4_K_XL-00002-of-00002.gguf
+
+exec
+/bin/bash -lc 'ls -la; ls -la logs' in ~/Development/AI/Qwen4
+ succeeded in 0ms:
+total 48
+drwxr-xr-x  17 user  staff    544 Dec  5 17:18 .
+drwxr-xr-x@  4 user  staff    128 Dec  5 15:57 ..
+drwxr-xr-x@ 12 user  staff    384 Dec  5 17:18 .git
+-rw-r--r--@  1 user  staff     83 Dec  5 17:17 .gitignore
+-rw-r--r--@  1 user  staff  10402 Dec  5 17:18 LOG.md
+-rwxr-xr-x@  1 user  staff    308 Dec  5 16:32 Watch Qwen4.command
+drwxr-xr-x@  5 user  staff    160 Dec  5 17:16 bench
+drwxr-xr-x@  3 user  staff     96 Dec  5 16:32 blog
+drwxr-xr-x@  3 user  staff     96 Dec  5 16:51 config
+-rw-r--r--@  1 user  staff   1313 Dec  5 17:18 installed.md
+drwxr-xr-x@ 63 user  staff   2016 Dec  5 16:36 llama.cpp
+drwxr-xr-x@ 17 user  staff    544 Dec  5 17:19 logs
+drwxr-xr-x@  3 user  staff     96 Dec  5 16:40 models
+drwxr-xr-x@  3 user  staff     96 Dec  5 17:18 playground
+drwxr-xr-x@  7 user  staff    224 Dec  5 17:15 scripts
+drwxr-xr-x@  3 user  staff     96 Dec  5 17:18 specs
+drwxr-xr-x@  5 user  staff    160 Dec  5 16:49 tools
+total 872
+drwxr-xr-x@ 17 user  staff     544 Dec  5 17:19 .
+drwxr-xr-x  17 user  staff     544 Dec  5 17:18 ..
+-rw-r--r--@  1 user  staff    2653 Dec  5 16:36 build-llama-attempt1-failed.log
+-rw-r--r--@  1 user  staff   29639 Dec  5 16:37 build-llama.log
+-rw-r--r--@  1 user  staff   22486 Dec  5 17:19 codex-1-run.log
+-rw-r--r--@  1 user  staff     323 Dec  5 16:40 download-attempt1-mmproj-only.log
+-rw-r--r--@  1 user  staff      49 Dec  5 16:46 download-attempt3-xet-stalled.log
+-rw-r--r--@  1 user  staff     681 Dec  5 17:12 download.log
+-rw-r--r--@  1 user  staff     433 Dec  5 16:49 npm-install.log
+-rw-r--r--@  1 user  staff    8918 Dec  5 17:16 server-run1.log
+-rw-r--r--@  1 user  staff    9602 Dec  5 17:18 server-run2-mtp.log
+-rw-r--r--@  1 user  staff   23098 Dec  5 17:19 tile-codex.log
+-rw-r--r--@  1 user  staff  176820 Dec  5 17:19 tile-monitor.log
+-rw-r--r--@  1 user  staff   26756 Dec  5 17:18 tile-opencode.log
+-rw-r--r--@  1 user  staff     151 Dec  5 17:19 tile-opus.log
+-rw-r--r--@  1 user  staff   54029 Dec  5 17:18 tile-server.log
+-rw-r--r--@  1 user  staff   28328 Dec  5 17:12 tile-shell.log
+
+exec
+/bin/bash -lc "cat 'Watch Qwen4.command' scripts/quick-test.py" in ~/Development/AI/Qwen4
+ succeeded in 0ms:
+#!/bin/bash
+# Double-click to watch the live Qwen4 work. Ctrl+b then d to leave without stopping anything.
+export PATH="/opt/homebrew/bin:$PATH"
+if tmux has-session -t qwen4 2>/dev/null; then
+  tmux attach -t qwen4
+else
+  echo "The qwen4 session isn't running right now."
+  read -p "Press Enter to close"
+fi
+#!/usr/bin/env python3
+"""Send one chat request to the local llama-server and print the answer + speed."""
+import json, sys, time, urllib.request
+prompt = sys.argv[1] if len(sys.argv) > 1 else "In two sentences, what is a mixture-of-experts model?"
+think = (sys.argv[2] if len(sys.argv) > 2 else "on") != "off"
+body = {"model": "qwen4-35b-a3b", "messages": [{"role": "user", "content": prompt}], "max_tokens": 4096}
+if not think:
+    body.update({"chat_template_kwargs": {"enable_thinking": False}, "temperature": 0.7, "top_p": 0.8, "presence_penalty": 1.5})
+t = time.time()
+req = urllib.request.Request("http://127.0.0.1:9931/v1/chat/completions", json.dumps(body).encode(), {"Content-Type": "application/json"})
+r = json.load(urllib.request.urlopen(req, timeout=900))
+m = r["choices"][0]["message"]; tm = r.get("timings", {})
+print("THINKING:", (m.get("reasoning_content") or "")[:400].replace("\n", " "), "..." if m.get("reasoning_content") else "")
+print("ANSWER:", m.get("content"))
+print(f"prompt {tm.get('prompt_n')} tok @ {tm.get('prompt_per_second', 0):.1f} tok/s | output {tm.get('predicted_n')} tok @ {tm.get('predicted_per_second', 0):.1f} tok/s | wall {time.time()-t:.1f}s | thinking={'on' if think else 'off'}")
+
+exec
+/bin/bash -lc 'ls -ld "$HOME/.config" "$HOME/.local/share/uv/tools/huggingface-hub" "$HOME/.cache/huggingface/hub"; command -v uv; ls -l /opt/homebrew/bin/shellcheck /usr/local/bin/shellcheck' in ~/Development/AI/Qwen4
+ exited 1 in 0ms:
+drwxr-xr-x@ 3 user  staff   96 Dec  5 16:48 ~/.cache/huggingface/hub
+drwxr-xr-x@ 9 user  staff  288 Dec  5 16:49 ~/.config
+drwxr-xr-x@ 8 user  staff  256 Dec  5 16:35 ~/.local/share/uv/tools/huggingface-hub
+/opt/homebrew/bin/uv
+ls: /opt/homebrew/bin/shellcheck: No such file or directory
+ls: /usr/local/bin/shellcheck: No such file or directory
+
+exec
+/bin/bash -lc 'ls -l logs/server-run*.log; git diff --stat' in ~/Development/AI/Qwen4
+ succeeded in 0ms:
+-rw-r--r--@ 1 user  staff  8918 Dec  5 17:16 logs/server-run1.log
+-rw-r--r--@ 1 user  staff  9602 Dec  5 17:18 logs/server-run2-mtp.log
+ LOG.md | 4 ++++
+ 1 file changed, 4 insertions(+)
+
+codex
+I found the exact server flags in the old launcher and run log. The checked-in OpenCode config fixes the port at 9931, so `chat.sh` will supply a runtime override when `PORT` changes. That keeps the health check and chat client pointed at the same server.
+apply patch
+patch: completed
+~/Development/AI/Qwen4/scripts/chat.sh
+~/Development/AI/Qwen4/scripts/install-tools.sh
+~/Development/AI/Qwen4/scripts/serve-test.sh
+~/Development/AI/Qwen4/scripts/start-server.sh
+diff --git a/scripts/chat.sh b/scripts/chat.sh
+new file mode 100644
+index 0000000000000000000000000000000000000000..5cc1d8e445d5016125176a3ca10c0630abf4e6f3
+--- /dev/null
++++ b/scripts/chat.sh
+@@ -0,0 +1,30 @@
++#!/bin/bash
++# Open the local model in OpenCode, with playground as its working directory.
++set -euo pipefail
++cd "$(dirname "$0")/.."
++
++port=${PORT:-9931}
++if [[ ! $port =~ ^[0-9]+$ ]]; then
++  echo 'PORT must be a numeric TCP port.' >&2
++  exit 1
++fi
++api="http://127.0.0.1:$port/v1"
++if ! curl --noproxy '*' -fsS --max-time 5 "$api/models" >/dev/null; then
++  printf 'No server answered at %s/models. Run PORT=%q scripts/start-server.sh.\n' "$api" "$port" >&2
++  exit 1
++fi
++client=$PWD/tools/node_modules/.bin/opencode
++if [[ ! -x $client ]]; then
++  client=opencode
++  if ! command -v opencode >/dev/null; then
++    echo 'OpenCode is missing. Run scripts/install-tools.sh.' >&2
++    exit 1
++  fi
++fi
++export OPENCODE_CONFIG="$PWD/config/opencode.json"
++if [[ $port != 9931 ]]; then
++  export OPENCODE_CONFIG_CONTENT="{\"provider\":{\"llama.cpp\":{\"options\":{\"baseURL\":\"$api\"}}}}"
++fi
++mkdir -p playground
++cd playground
++exec "$client" "$@"
+diff --git a/scripts/install-tools.sh b/scripts/install-tools.sh
+new file mode 100644
+index 0000000000000000000000000000000000000000..b3b35052e096ec7333e9e889daa8c8db66c37750
+--- /dev/null
++++ b/scripts/install-tools.sh
+@@ -0,0 +1,25 @@
++#!/bin/bash
++# Install the Hugging Face CLI in uv's user tool environment and OpenCode in tools/.
++set -euo pipefail
++cd "$(dirname "$0")/.."
++export PATH="$HOME/.local/bin:$PATH"
++
++missing=0
++for tool in uv npm cmake git; do
++  if ! command -v "$tool" >/dev/null; then
++    case $tool in
++      uv) hint="Install uv from docs.astral.sh/uv/getting-started/installation/." ;;
++      npm) hint="Install Node.js with npm from nodejs.org." ;;
++      cmake) hint="Install CMake from cmake.org/download and add cmake to PATH." ;;
++      git) hint="Install Apple's Command Line Tools with xcode-select --install." ;;
++    esac
++    printf 'Missing %s. %s\n' "$tool" "$hint" >&2
++    missing=1
++  fi
++done
++if (( missing )); then exit 1; fi
++
++if ! command -v hf >/dev/null; then
++  uv tool install 'huggingface_hub[hf_xet]'
++fi
++npm install --prefix tools opencode-ai@1.19.6
+diff --git a/scripts/serve-test.sh b/scripts/serve-test.sh
+deleted file mode 100644
+index 41ede7ea3d3fcb4b75c564de552800d65277af9d..0000000000000000000000000000000000000000
+--- a/scripts/serve-test.sh
++++ /dev/null
+@@ -1,16 +0,0 @@
+-#!/bin/bash
+-# First test run of llama-server, Unsloth's recommended flags for thinking mode, local files.
+-cd "$(dirname "$0")/.."
+-MODEL=models/Qwen4-35B-A3B-GGUF/UD-Q4_K_XL/Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf
+-CTX="${CTX:-32768}"
+-EXTRA="$*"
+-echo "=== llama-server start $(date '+%H:%M:%S MYT') ctx=$CTX extra='$EXTRA' ==="
+-exec llama.cpp/build/bin/llama-server \
+-  -m "$MODEL" \
+-  --mmproj models/Qwen4-35B-A3B-GGUF/mmproj-F16.gguf \
+-  --load-mode mmap --lazy-mode on -ot per_layer_token_embd=CPU \
+-  -c "$CTX" \
+-  --alias qwen4-35b-a3b \
+-  --host 127.0.0.1 --port 9931 \
+-  --temp 1.0 --top-p 0.95 --top-k 20 --min-p 0.0 \
+-  $EXTRA
+diff --git a/scripts/start-server.sh b/scripts/start-server.sh
+new file mode 100644
+index 0000000000000000000000000000000000000000..98bf9504e8c48fd6eb2fd9479e9352e97d97fe13
+--- /dev/null
++++ b/scripts/start-server.sh
+@@ -0,0 +1,44 @@
++#!/bin/bash
++# Serve the local GGUF in the foreground with the settings used in run 2.
++set -euo pipefail
++cd "$(dirname "$0")/.."
++
++server=llama.cpp/build/bin/llama-server
++models=models/Qwen4-35B-A3B-GGUF
++quant=${QUANT:-UD-Q4_K_XL}
++port=${PORT:-9931}
++projector=$models/mmproj-F16.gguf
++
++if [[ ! -f $server || ! -x $server ]]; then
++  echo "Missing executable $server. Run scripts/build-llama.sh." >&2
++  exit 1
++fi
++shopt -s nullglob
++shards=("$models/$quant/"*-00001-of-*.gguf)
++if [[ ${#shards[@]} != 1 || ! -f ${shards[0]:-} ]]; then
++  printf 'Expected one first model shard in %s/%s. Run scripts/download-model.sh %q.\n' "$models" "$quant" "$quant" >&2
++  exit 1
++fi
++args=(-m "${shards[0]}")
++if [[ ${NO_VISION:-0} != 1 ]]; then
++  if [[ ! -f $projector ]]; then
++    printf 'Missing %s. Run scripts/download-model.sh %q.\n' "$projector" "$quant" >&2
++    exit 1
++  fi
++  args+=(--mmproj "$projector")
++fi
++args+=(--load-mode mmap --lazy-mode on -ot per_layer_token_embd=CPU
++       -c "${CTX:-32768}" --alias qwen4-35b-a3b --host 127.0.0.1 --port "$port")
++if [[ ${THINKING:-on} == off ]]; then
++  args+=(--reasoning off --temp 0.7 --top-p 0.8 --presence-penalty 1.5)
++else
++  args+=(--temp 1.0 --top-p 0.95 --top-k 20 --min-p 0.0)
++fi
++if [[ ${NO_MTP:-0} != 1 ]]; then
++  args+=(--spec-type draft-mtp --spec-draft-n-max 2)
++fi
++
++printf 'Web chat: http://127.0.0.1:%s/\n' "$port"
++printf '%q ' "$server" "${args[@]}"
++printf '\n'
++exec "$server" "${args[@]}"
+
+apply patch
+patch: completed
+~/Development/AI/Qwen4/scripts/teardown.sh
+diff --git a/scripts/chat.sh b/scripts/chat.sh
+new file mode 100644
+index 0000000000000000000000000000000000000000..5cc1d8e445d5016125176a3ca10c0630abf4e6f3
+--- /dev/null
++++ b/scripts/chat.sh
+@@ -0,0 +1,30 @@
++#!/bin/bash
++# Open the local model in OpenCode, with playground as its working directory.
++set -euo pipefail
++cd "$(dirname "$0")/.."
++
++port=${PORT:-9931}
++if [[ ! $port =~ ^[0-9]+$ ]]; then
++  echo 'PORT must be a numeric TCP port.' >&2
++  exit 1
++fi
++api="http://127.0.0.1:$port/v1"
++if ! curl --noproxy '*' -fsS --max-time 5 "$api/models" >/dev/null; then
++  printf 'No server answered at %s/models. Run PORT=%q scripts/start-server.sh.\n' "$api" "$port" >&2
++  exit 1
++fi
++client=$PWD/tools/node_modules/.bin/opencode
++if [[ ! -x $client ]]; then
++  client=opencode
++  if ! command -v opencode >/dev/null; then
++    echo 'OpenCode is missing. Run scripts/install-tools.sh.' >&2
++    exit 1
++  fi
++fi
++export OPENCODE_CONFIG="$PWD/config/opencode.json"
++if [[ $port != 9931 ]]; then
++  export OPENCODE_CONFIG_CONTENT="{\"provider\":{\"llama.cpp\":{\"options\":{\"baseURL\":\"$api\"}}}}"
++fi
++mkdir -p playground
++cd playground
++exec "$client" "$@"
+diff --git a/scripts/install-tools.sh b/scripts/install-tools.sh
+new file mode 100644
+index 0000000000000000000000000000000000000000..b3b35052e096ec7333e9e889daa8c8db66c37750
+--- /dev/null
++++ b/scripts/install-tools.sh
+@@ -0,0 +1,25 @@
++#!/bin/bash
++# Install the Hugging Face CLI in uv's user tool environment and OpenCode in tools/.
++set -euo pipefail
++cd "$(dirname "$0")/.."
++export PATH="$HOME/.local/bin:$PATH"
++
++missing=0
++for tool in uv npm cmake git; do
++  if ! command -v "$tool" >/dev/null; then
++    case $tool in
++      uv) hint="Install uv from docs.astral.sh/uv/getting-started/installation/." ;;
++      npm) hint="Install Node.js with npm from nodejs.org." ;;
++      cmake) hint="Install CMake from cmake.org/download and add cmake to PATH." ;;
++      git) hint="Install Apple's Command Line Tools with xcode-select --install." ;;
++    esac
++    printf 'Missing %s. %s\n' "$tool" "$hint" >&2
++    missing=1
++  fi
++done
++if (( missing )); then exit 1; fi
++
++if ! command -v hf >/dev/null; then
++  uv tool install 'huggingface_hub[hf_xet]'
++fi
++npm install --prefix tools opencode-ai@1.19.6
+diff --git a/scripts/serve-test.sh b/scripts/serve-test.sh
+deleted file mode 100644
+index 41ede7ea3d3fcb4b75c564de552800d65277af9d..0000000000000000000000000000000000000000
+--- a/scripts/serve-test.sh
++++ /dev/null
+@@ -1,16 +0,0 @@
+-#!/bin/bash
+-# First test run of llama-server, Unsloth's recommended flags for thinking mode, local files.
+-cd "$(dirname "$0")/.."
+-MODEL=models/Qwen4-35B-A3B-GGUF/UD-Q4_K_XL/Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf
+-CTX="${CTX:-32768}"
+-EXTRA="$*"
+-echo "=== llama-server start $(date '+%H:%M:%S MYT') ctx=$CTX extra='$EXTRA' ==="
+-exec llama.cpp/build/bin/llama-server \
+-  -m "$MODEL" \
+-  --mmproj models/Qwen4-35B-A3B-GGUF/mmproj-F16.gguf \
+-  --load-mode mmap --lazy-mode on -ot per_layer_token_embd=CPU \
+-  -c "$CTX" \
+-  --alias qwen4-35b-a3b \
+-  --host 127.0.0.1 --port 9931 \
+-  --temp 1.0 --top-p 0.95 --top-k 20 --min-p 0.0 \
+-  $EXTRA
+diff --git a/scripts/start-server.sh b/scripts/start-server.sh
+new file mode 100644
+index 0000000000000000000000000000000000000000..98bf9504e8c48fd6eb2fd9479e9352e97d97fe13
+--- /dev/null
++++ b/scripts/start-server.sh
+@@ -0,0 +1,44 @@
++#!/bin/bash
++# Serve the local GGUF in the foreground with the settings used in run 2.
++set -euo pipefail
++cd "$(dirname "$0")/.."
++
++server=llama.cpp/build/bin/llama-server
++models=models/Qwen4-35B-A3B-GGUF
++quant=${QUANT:-UD-Q4_K_XL}
++port=${PORT:-9931}
++projector=$models/mmproj-F16.gguf
++
++if [[ ! -f $server || ! -x $server ]]; then
++  echo "Missing executable $server. Run scripts/build-llama.sh." >&2
++  exit 1
++fi
++shopt -s nullglob
++shards=("$models/$quant/"*-00001-of-*.gguf)
++if [[ ${#shards[@]} != 1 || ! -f ${shards[0]:-} ]]; then
++  printf 'Expected one first model shard in %s/%s. Run scripts/download-model.sh %q.\n' "$models" "$quant" "$quant" >&2
++  exit 1
++fi
++args=(-m "${shards[0]}")
++if [[ ${NO_VISION:-0} != 1 ]]; then
++  if [[ ! -f $projector ]]; then
++    printf 'Missing %s. Run scripts/download-model.sh %q.\n' "$projector" "$quant" >&2
++    exit 1
++  fi
++  args+=(--mmproj "$projector")
++fi
++args+=(--load-mode mmap --lazy-mode on -ot per_layer_token_embd=CPU
++       -c "${CTX:-32768}" --alias qwen4-35b-a3b --host 127.0.0.1 --port "$port")
++if [[ ${THINKING:-on} == off ]]; then
++  args+=(--reasoning off --temp 0.7 --top-p 0.8 --presence-penalty 1.5)
++else
++  args+=(--temp 1.0 --top-p 0.95 --top-k 20 --min-p 0.0)
++fi
++if [[ ${NO_MTP:-0} != 1 ]]; then
++  args+=(--spec-type draft-mtp --spec-draft-n-max 2)
++fi
++
++printf 'Web chat: http://127.0.0.1:%s/\n' "$port"
++printf '%q ' "$server" "${args[@]}"
++printf '\n'
++exec "$server" "${args[@]}"
+diff --git a/scripts/teardown.sh b/scripts/teardown.sh
+new file mode 100644
+index 0000000000000000000000000000000000000000..2062daec5f39bd2d0ab08b36ab7b93034a90dc9a
+--- /dev/null
++++ b/scripts/teardown.sh
+@@ -0,0 +1,118 @@
++#!/bin/bash
++# Preview project cleanup, or stop the local server and remove the listed items with --yes.
++set -euo pipefail
++cd "$(dirname "$0")/.."
++
++apply=0
++logout=0
++for option in "$@"; do
++  case $option in
++    --yes) apply=1 ;;
++    --logout) logout=1 ;;
++    *) echo "Usage: $0 [--yes] [--logout]" >&2; exit 2 ;;
++  esac
++done
++
++fail() { echo "$*" >&2; exit 1; }
++repo=$(pwd -P)
++[[ ${HOME:-} == /* && -d $HOME ]] || fail 'HOME must be an existing absolute directory.'
++user_home=$(cd "$HOME" && pwd -P)
++[[ $user_home != / && $repo != / && $repo != "$user_home" ]] || fail 'Unsafe project or home directory.'
++export PATH="$HOME/.local/bin:$PATH"
++
++hf_cache="$user_home/.cache/huggingface/hub"
++hf_model=models--unsloth--Qwen4-35B-A3B-GGUF
++targets=("$repo/llama.cpp" "$repo/models" "$repo/tools" "$repo/playground"
++         "$user_home/.config/opencode" "$user_home/.local/share/opencode"
++         "$user_home/.cache/opencode" "$user_home/.local/state/opencode"
++         "$hf_cache/$hf_model" "$hf_cache/.locks/$hf_model")
++
++# Only the literal targets above may reach rm. A link at the leaf can be
++# unlinked safely, but a link higher up could redirect removal elsewhere.
++check_target() {
++  local path=$1 parent
++  [[ $path == /* && $path != / && $path != "$user_home" &&
++     $user_home != "$path/"* && $path != "$repo" && $repo != "$path/"* ]] ||
++    fail "Unsafe cleanup path: $path"
++  parent=${path%/*}
++  while [[ $parent != "$repo" && $parent != "$user_home" ]]; do
++    [[ -n $parent && ! -L $parent ]] || fail "Unsafe parent of $path: $parent"
++    parent=${parent%/*}
++  done
++}
++
++size_of() {
++  local usage
++  if [[ -e $1 || -L $1 ]]; then
++    usage=$(du -sh "$1") || return 1
++    printf '%s' "${usage%%[[:space:]]*}"
++  else
++    printf '0 (absent)'
++  fi
++}
++
++server="$repo/llama.cpp/build/bin/llama-server"
++server_pids() {
++  local records status=0 record
++  [[ -f $server ]] || return 0
++  # Match the executable mapped by the process, including older launches
++  # without a PID file. Other checkouts may have the same process name.
++  records=$(lsof -nP -a -d txt -Fp "$server" 2>&1) || status=$?
++  [[ $status == 1 && -z $records ]] && return 0  # lsof found no matches
++  if (( status != 0 )); then echo "$records" >&2; return 1; fi
++  while IFS= read -r record; do
++    [[ $record =~ ^p([1-9][0-9]*)$ ]] || { echo "$record" >&2; return 1; }
++    printf '%s\n' "${BASH_REMATCH[1]}"
++  done <<< "$records"
++}
++
++if (( apply )); then echo 'Applying teardown.'; else echo 'Dry run. Pass --yes to apply.'; fi
++echo 'Free disk before:'
++df -h "$repo"
++for path in "${targets[@]}"; do
++  check_target "$path"
++  size=$(size_of "$path")
++  printf 'Remove %s  [%s]\n' "$path" "$size"
++done
++
++uv_dir=${UV_TOOL_DIR:-${XDG_DATA_HOME:-$user_home/.local/share}/uv/tools}
++if command -v uv >/dev/null; then uv_dir=$(uv tool dir); fi
++hf_tool="$uv_dir/huggingface-hub"
++size=$(size_of "$hf_tool")
++if (( logout )); then echo 'Run hf auth logout'; fi
++printf 'Run uv tool uninstall huggingface-hub  [%s at %s]\n' "$size" "$hf_tool"
++
++if [[ -L $repo/llama.cpp || -L $repo/llama.cpp/build || -L $repo/llama.cpp/build/bin || -L $server ]]; then
++  fail "Cannot verify server ownership through a symlink: $server"
++fi
++if pids=$(server_pids); then
++  printf 'Stop server %s  [PIDs: %s]\n' "$server" "${pids:-none}"
++elif (( apply )); then
++  fail 'Cannot identify the project server safely.'
++else
++  echo "Would check for and stop $server (process inspection unavailable)."
++fi
++
++if (( apply )); then
++  if [[ -n $pids ]]; then
++    while IFS= read -r pid; do
++      current=$(server_pids)
++      if grep -Fxq "$pid" <<< "$current"; then kill -TERM "$pid"; fi
++    done <<< "$pids"
++    for ((i=0; i<10; i++)); do
++      current=$(server_pids)
++      [[ -z $current ]] && break
++      sleep 1
++    done
++    current=$(server_pids)
++    [[ -z $current ]] || fail 'Project server is still running. Cleanup stopped.'
++  fi
++  if (( logout )); then hf auth logout; fi
++  if [[ -d $hf_tool ]]; then uv tool uninstall huggingface-hub; fi
++  for path in "${targets[@]}"; do
++    check_target "$path"
++    rm -rf -- "$path"
++  done
++fi
++echo 'Free disk after:'
++df -h "$repo"
+
+apply patch
+patch: completed
+~/Development/AI/Qwen4/scripts/build-llama.sh
+~/Development/AI/Qwen4/scripts/download-model.sh
+~/Development/AI/Qwen4/scripts/monitor.sh
+diff --git a/scripts/build-llama.sh b/scripts/build-llama.sh
+index fcef87e6e51287500be88a0494803d6d53d8cf2c..601371ad09383e0f69128d66994fba086e94b64f
+--- a/scripts/build-llama.sh
++++ b/scripts/build-llama.sh
+@@ -1,6 +1,6 @@
+ #!/bin/bash
+ # Clone llama.cpp master and build it with Metal (on by default on Apple Silicon).
+-set -o pipefail
++set -euo pipefail
+ cd "$(dirname "$0")/.."
+ # Xcode 26.2 is active but the Command Line Tools ship the macOS 27.2 SDK; mixing them breaks the linker.
+ # Use the Command Line Tools toolchain for this build only (no system change).
+@@ -12,6 +12,6 @@
+ git log -1 --format='commit %h  %cd  %s'
+ cmake -B build -DBUILD_SHARED_LIBS=OFF -DGGML_METAL=ON -DLLAMA_CURL=ON -DCMAKE_BUILD_TYPE=Release
+ cmake --build build --config Release -j "$(sysctl -n hw.ncpu)" --target llama-server llama-cli llama-bench llama-gguf-split
+-echo "=== build ended $(date '+%H:%M:%S MYT') exit $? ==="
++echo "=== build ended $(date '+%H:%M:%S MYT') exit 0 ==="
+ ls -la build/bin
+ ./build/bin/llama-server --version
+diff --git a/scripts/chat.sh b/scripts/chat.sh
+new file mode 100644
+index 0000000000000000000000000000000000000000..5cc1d8e445d5016125176a3ca10c0630abf4e6f3
+--- /dev/null
++++ b/scripts/chat.sh
+@@ -0,0 +1,30 @@
++#!/bin/bash
++# Open the local model in OpenCode, with playground as its working directory.
++set -euo pipefail
++cd "$(dirname "$0")/.."
++
++port=${PORT:-9931}
++if [[ ! $port =~ ^[0-9]+$ ]]; then
++  echo 'PORT must be a numeric TCP port.' >&2
++  exit 1
++fi
++api="http://127.0.0.1:$port/v1"
++if ! curl --noproxy '*' -fsS --max-time 5 "$api/models" >/dev/null; then
++  printf 'No server answered at %s/models. Run PORT=%q scripts/start-server.sh.\n' "$api" "$port" >&2
++  exit 1
++fi
++client=$PWD/tools/node_modules/.bin/opencode
++if [[ ! -x $client ]]; then
++  client=opencode
++  if ! command -v opencode >/dev/null; then
++    echo 'OpenCode is missing. Run scripts/install-tools.sh.' >&2
++    exit 1
++  fi
++fi
++export OPENCODE_CONFIG="$PWD/config/opencode.json"
++if [[ $port != 9931 ]]; then
++  export OPENCODE_CONFIG_CONTENT="{\"provider\":{\"llama.cpp\":{\"options\":{\"baseURL\":\"$api\"}}}}"
++fi
++mkdir -p playground
++cd playground
++exec "$client" "$@"
+diff --git a/scripts/download-model.sh b/scripts/download-model.sh
+index be1d3c382adcfa12cb3dcaa7d33c8593a0a2116c..4c521c4014e412f8b1f57970e8ca65eb2ed85aad
+--- a/scripts/download-model.sh
++++ b/scripts/download-model.sh
+@@ -1,6 +1,6 @@
+ #!/bin/bash
+ # Download Unsloth's Qwen4-35B-A3B UD-Q4_K_XL (2 shards, ~36 GB) plus the vision projector.
+-set -o pipefail
++set -euo pipefail
+ cd "$(dirname "$0")/.."
+ export PATH="$HOME/.local/bin:$PATH"
+ # The Xet transfer backend stalled on this Mac (150 KB in a minute). Plain HTTPS did ~25 MB/s, so turn Xet off.
+@@ -9,8 +9,8 @@
+ echo "=== download $QUANT started $(date '+%H:%M:%S MYT') ==="
+ # Two separate calls: a second name after --include is read as a filename and the pattern is ignored.
+ hf download unsloth/Qwen4-35B-A3B-GGUF mmproj-F16.gguf --local-dir models/Qwen4-35B-A3B-GGUF || exit 1
+-hf download unsloth/Qwen4-35B-A3B-GGUF --include "$QUANT/*" --local-dir models/Qwen4-35B-A3B-GGUF
+-rc=$?
++rc=0
++hf download unsloth/Qwen4-35B-A3B-GGUF --include "$QUANT/*" --local-dir models/Qwen4-35B-A3B-GGUF || rc=$?
+ echo "=== download ended $(date '+%H:%M:%S MYT') exit $rc ==="
+-du -sh models/Qwen4-35B-A3B-GGUF/*
+-exit $rc
++du -sh models/Qwen4-35B-A3B-GGUF/* || true
++exit "$rc"
+diff --git a/scripts/install-tools.sh b/scripts/install-tools.sh
+new file mode 100644
+index 0000000000000000000000000000000000000000..b3b35052e096ec7333e9e889daa8c8db66c37750
+--- /dev/null
++++ b/scripts/install-tools.sh
+@@ -0,0 +1,25 @@
++#!/bin/bash
++# Install the Hugging Face CLI in uv's user tool environment and OpenCode in tools/.
++set -euo pipefail
++cd "$(dirname "$0")/.."
++export PATH="$HOME/.local/bin:$PATH"
++
++missing=0
++for tool in uv npm cmake git; do
++  if ! command -v "$tool" >/dev/null; then
++    case $tool in
++      uv) hint="Install uv from docs.astral.sh/uv/getting-started/installation/." ;;
++      npm) hint="Install Node.js with npm from nodejs.org." ;;
++      cmake) hint="Install CMake from cmake.org/download and add cmake to PATH." ;;
++      git) hint="Install Apple's Command Line Tools with xcode-select --install." ;;
++    esac
++    printf 'Missing %s. %s\n' "$tool" "$hint" >&2
++    missing=1
++  fi
++done
++if (( missing )); then exit 1; fi
++
++if ! command -v hf >/dev/null; then
++  uv tool install 'huggingface_hub[hf_xet]'
++fi
++npm install --prefix tools opencode-ai@1.19.6
+diff --git a/scripts/monitor.sh b/scripts/monitor.sh
+index fc8fa5d855e23a15ecbbf6263bc8f8affcd1afd8..642a31301cd4913302ba1467e0d40e717d54235b
+--- a/scripts/monitor.sh
++++ b/scripts/monitor.sh
+@@ -1,5 +1,7 @@
+ #!/bin/bash
+ # Prints memory pressure, swap and the biggest memory users every 5 seconds.
++set -uo pipefail  # Keep sampling if an individual reading fails.
++cd "$(dirname "$0")/.." || exit 1
+ while true; do
+   clear
+   date "+%H:%M:%S MYT"
+diff --git a/scripts/serve-test.sh b/scripts/serve-test.sh
+deleted file mode 100644
+index 41ede7ea3d3fcb4b75c564de552800d65277af9d..0000000000000000000000000000000000000000
+--- a/scripts/serve-test.sh
++++ /dev/null
+@@ -1,16 +0,0 @@
+-#!/bin/bash
+-# First test run of llama-server, Unsloth's recommended flags for thinking mode, local files.
+-cd "$(dirname "$0")/.."
+-MODEL=models/Qwen4-35B-A3B-GGUF/UD-Q4_K_XL/Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf
+-CTX="${CTX:-32768}"
+-EXTRA="$*"
+-echo "=== llama-server start $(date '+%H:%M:%S MYT') ctx=$CTX extra='$EXTRA' ==="
+-exec llama.cpp/build/bin/llama-server \
+-  -m "$MODEL" \
+-  --mmproj models/Qwen4-35B-A3B-GGUF/mmproj-F16.gguf \
+-  --load-mode mmap --lazy-mode on -ot per_layer_token_embd=CPU \
+-  -c "$CTX" \
+-  --alias qwen4-35b-a3b \
+-  --host 127.0.0.1 --port 9931 \
+-  --temp 1.0 --top-p 0.95 --top-k 20 --min-p 0.0 \
+-  $EXTRA
+diff --git a/scripts/start-server.sh b/scripts/start-server.sh
+new file mode 100644
+index 0000000000000000000000000000000000000000..98bf9504e8c48fd6eb2fd9479e9352e97d97fe13
+--- /dev/null
++++ b/scripts/start-server.sh
+@@ -0,0 +1,44 @@
++#!/bin/bash
++# Serve the local GGUF in the foreground with the settings used in run 2.
++set -euo pipefail
++cd "$(dirname "$0")/.."
++
++server=llama.cpp/build/bin/llama-server
++models=models/Qwen4-35B-A3B-GGUF
++quant=${QUANT:-UD-Q4_K_XL}
++port=${PORT:-9931}
++projector=$models/mmproj-F16.gguf
++
++if [[ ! -f $server || ! -x $server ]]; then
++  echo "Missing executable $server. Run scripts/build-llama.sh." >&2
++  exit 1
++fi
++shopt -s nullglob
++shards=("$models/$quant/"*-00001-of-*.gguf)
++if [[ ${#shards[@]} != 1 || ! -f ${shards[0]:-} ]]; then
++  printf 'Expected one first model shard in %s/%s. Run scripts/download-model.sh %q.\n' "$models" "$quant" "$quant" >&2
++  exit 1
++fi
++args=(-m "${shards[0]}")
++if [[ ${NO_VISION:-0} != 1 ]]; then
++  if [[ ! -f $projector ]]; then
++    printf 'Missing %s. Run scripts/download-model.sh %q.\n' "$projector" "$quant" >&2
++    exit 1
++  fi
++  args+=(--mmproj "$projector")
++fi
++args+=(--load-mode mmap --lazy-mode on -ot per_layer_token_embd=CPU
++       -c "${CTX:-32768}" --alias qwen4-35b-a3b --host 127.0.0.1 --port "$port")
++if [[ ${THINKING:-on} == off ]]; then
++  args+=(--reasoning off --temp 0.7 --top-p 0.8 --presence-penalty 1.5)
++else
++  args+=(--temp 1.0 --top-p 0.95 --top-k 20 --min-p 0.0)
++fi
++if [[ ${NO_MTP:-0} != 1 ]]; then
++  args+=(--spec-type draft-mtp --spec-draft-n-max 2)
++fi
++
++printf 'Web chat: http://127.0.0.1:%s/\n' "$port"
++printf '%q ' "$server" "${args[@]}"
++printf '\n'
++exec "$server" "${args[@]}"
+diff --git a/scripts/teardown.sh b/scripts/teardown.sh
+new file mode 100644
+index 0000000000000000000000000000000000000000..2062daec5f39bd2d0ab08b36ab7b93034a90dc9a
+--- /dev/null
++++ b/scripts/teardown.sh
+@@ -0,0 +1,118 @@
++#!/bin/bash
++# Preview project cleanup, or stop the local server and remove the listed items with --yes.
++set -euo pipefail
++cd "$(dirname "$0")/.."
++
++apply=0
++logout=0
++for option in "$@"; do
++  case $option in
++    --yes) apply=1 ;;
++    --logout) logout=1 ;;
++    *) echo "Usage: $0 [--yes] [--logout]" >&2; exit 2 ;;
++  esac
++done
++
++fail() { echo "$*" >&2; exit 1; }
++repo=$(pwd -P)
++[[ ${HOME:-} == /* && -d $HOME ]] || fail 'HOME must be an existing absolute directory.'
++user_home=$(cd "$HOME" && pwd -P)
++[[ $user_home != / && $repo != / && $repo != "$user_home" ]] || fail 'Unsafe project or home directory.'
++export PATH="$HOME/.local/bin:$PATH"
++
++hf_cache="$user_home/.cache/huggingface/hub"
++hf_model=models--unsloth--Qwen4-35B-A3B-GGUF
++targets=("$repo/llama.cpp" "$repo/models" "$repo/tools" "$repo/playground"
++         "$user_home/.config/opencode" "$user_home/.local/share/opencode"
++         "$user_home/.cache/opencode" "$user_home/.local/state/opencode"
++         "$hf_cache/$hf_model" "$hf_cache/.locks/$hf_model")
++
++# Only the literal targets above may reach rm. A link at the leaf can be
++# unlinked safely, but a link higher up could redirect removal elsewhere.
++check_target() {
++  local path=$1 parent
++  [[ $path == /* && $path != / && $path != "$user_home" &&
++     $user_home != "$path/"* && $path != "$repo" && $repo != "$path/"* ]] ||
++    fail "Unsafe cleanup path: $path"
++  parent=${path%/*}
++  while [[ $parent != "$repo" && $parent != "$user_home" ]]; do
++    [[ -n $parent && ! -L $parent ]] || fail "Unsafe parent of $path: $parent"
++    parent=${parent%/*}
++  done
++}
++
++size_of() {
++  local usage
++  if [[ -e $1 || -L $1 ]]; then
++    usage=$(du -sh "$1") || return 1
++    printf '%s' "${usage%%[[:space:]]*}"
++  else
++    printf '0 (absent)'
++  fi
++}
++
++server="$repo/llama.cpp/build/bin/llama-server"
++server_pids() {
++  local records status=0 record
++  [[ -f $server ]] || return 0
++  # Match the executable mapped by the process, including older launches
++  # without a PID file. Other checkouts may have the same process name.
++  records=$(lsof -nP -a -d txt -Fp "$server" 2>&1) || status=$?
++  [[ $status == 1 && -z $records ]] && return 0  # lsof found no matches
++  if (( status != 0 )); then echo "$records" >&2; return 1; fi
++  while IFS= read -r record; do
++    [[ $record =~ ^p([1-9][0-9]*)$ ]] || { echo "$record" >&2; return 1; }
++    printf '%s\n' "${BASH_REMATCH[1]}"
++  done <<< "$records"
++}
++
++if (( apply )); then echo 'Applying teardown.'; else echo 'Dry run. Pass --yes to apply.'; fi
++echo 'Free disk before:'
++df -h "$repo"
++for path in "${targets[@]}"; do
++  check_target "$path"
++  size=$(size_of "$path")
++  printf 'Remove %s  [%s]\n' "$path" "$size"
++done
++
++uv_dir=${UV_TOOL_DIR:-${XDG_DATA_HOME:-$user_home/.local/share}/uv/tools}
++if command -v uv >/dev/null; then uv_dir=$(uv tool dir); fi
++hf_tool="$uv_dir/huggingface-hub"
++size=$(size_of "$hf_tool")
++if (( logout )); then echo 'Run hf auth logout'; fi
++printf 'Run uv tool uninstall huggingface-hub  [%s at %s]\n' "$size" "$hf_tool"
++
++if [[ -L $repo/llama.cpp || -L $repo/llama.cpp/build || -L $repo/llama.cpp/build/bin || -L $server ]]; then
++  fail "Cannot verify server ownership through a symlink: $server"
++fi
++if pids=$(server_pids); then
++  printf 'Stop server %s  [PIDs: %s]\n' "$server" "${pids:-none}"
++elif (( apply )); then
++  fail 'Cannot identify the project server safely.'
++else
++  echo "Would check for and stop $server (process inspection unavailable)."
++fi
++
++if (( apply )); then
++  if [[ -n $pids ]]; then
++    while IFS= read -r pid; do
++      current=$(server_pids)
++      if grep -Fxq "$pid" <<< "$current"; then kill -TERM "$pid"; fi
++    done <<< "$pids"
++    for ((i=0; i<10; i++)); do
++      current=$(server_pids)
++      [[ -z $current ]] && break
++      sleep 1
++    done
++    current=$(server_pids)
++    [[ -z $current ]] || fail 'Project server is still running. Cleanup stopped.'
++  fi
++  if (( logout )); then hf auth logout; fi
++  if [[ -d $hf_tool ]]; then uv tool uninstall huggingface-hub; fi
++  for path in "${targets[@]}"; do
++    check_target "$path"
++    rm -rf -- "$path"
++  done
++fi
++echo 'Free disk after:'
++df -h "$repo"
+
+exec
+/bin/bash -lc 'chmod +x scripts/start-server.sh scripts/chat.sh scripts/install-tools.sh scripts/teardown.sh' in ~/Development/AI/Qwen4
+ succeeded in 0ms:
+exec
+/bin/bash -lc "for script in scripts/*.sh 'Watch Qwen4.command'; do /bin/bash -n \""'$script" || exit 1; done' in ~/Development/AI/Qwen4
+ succeeded in 0ms:
+exec
+/bin/bash -lc 'git diff --check; git status --short; ls -la scripts; command -v shellcheck' in ~/Development/AI/Qwen4
+ exited 1 in 0ms:
+ M LOG.md
+ M scripts/build-llama.sh
+ M scripts/download-model.sh
+ M scripts/monitor.sh
+ D scripts/serve-test.sh
+?? logs/codex-1-run.log
+?? scripts/chat.sh
+?? scripts/install-tools.sh
+?? scripts/start-server.sh
+?? scripts/teardown.sh
+?? specs/
+total 64
+drwxr-xr-x@ 10 user  staff   320 Dec  5 17:20 .
+drwxr-xr-x  17 user  staff   544 Dec  5 17:18 ..
+-rwxr-xr-x@  1 user  staff   931 Dec  5 17:21 build-llama.sh
+-rwxr-xr-x@  1 user  staff   924 Dec  5 17:20 chat.sh
+-rwxr-xr-x@  1 user  staff   845 Dec  5 17:21 download-model.sh
+-rwxr-xr-x@  1 user  staff   845 Dec  5 17:20 install-tools.sh
+-rwxr-xr-x@  1 user  staff   434 Dec  5 17:21 monitor.sh
+-rwxr-xr-x@  1 user  staff  1226 Dec  5 17:15 quick-test.py
+-rwxr-xr-x@  1 user  staff  1431 Dec  5 17:20 start-server.sh
+-rwxr-xr-x@  1 user  staff  4081 Dec  5 17:20 teardown.sh
+
+exec
+/bin/bash -lc 'cd / && ~/Development/AI/Qwen4/scripts/teardown.sh' in ~/Development/AI/Qwen4
+exec
+/bin/bash -lc 'cd / && QUANT=NOPE ~/Development/AI/Qwen4/scripts/start-server.sh' in ~/Development/AI/Qwen4
+ exited 1 in 252ms:
+Expected one first model shard in models/Qwen4-35B-A3B-GGUF/NOPE. Run scripts/download-model.sh NOPE.
+
+ succeeded in 789ms:
+Dry run. Pass --yes to apply.
+Free disk before:
+Filesystem      Size    Used   Avail Capacity iused ifree %iused  Mounted on
+/dev/disk3s5   460Gi   299Gi   134Gi    70%    4.1M  1.4G    0%   /System/Volumes/Data
+Remove ~/Development/AI/Qwen4/llama.cpp  [493M]
+Remove ~/Development/AI/Qwen4/models  []
+Remove ~/Development/AI/Qwen4/tools  [930M]
+Remove ~/Development/AI/Qwen4/playground  [4.0K]
+Remove ~/.config/opencode  []
+Remove ~/.local/share/opencode  [480K]
+Remove ~/.cache/opencode  [6.5M]
+Remove ~/.local/state/opencode  []
+Remove ~/.cache/huggingface/hub/models--unsloth--Qwen4-35B-A3B-GGUF  [4.0K]
+Remove ~/.cache/huggingface/hub/.locks/models--unsloth--Qwen4-35B-A3B-GGUF  [0 (absent)]
+Run uv tool uninstall huggingface-hub  [ at ~/.local/share/uv/tools/huggingface-hub]
+ftxt
+Would check for and stop ~/Development/AI/Qwen4/llama.cpp/build/bin/llama-server (process inspection unavailable).
+Free disk after:
+Filesystem      Size    Used   Avail Capacity iused ifree %iused  Mounted on
+/dev/disk3s5   460Gi   299Gi   134Gi    70%    4.1M  1.4G    0%   /System/Volumes/Data
+
+apply patch
+patch: completed
+~/Development/AI/Qwen4/scripts/teardown.sh
+diff --git a/scripts/build-llama.sh b/scripts/build-llama.sh
+index fcef87e6e51287500be88a0494803d6d53d8cf2c..601371ad09383e0f69128d66994fba086e94b64f
+--- a/scripts/build-llama.sh
++++ b/scripts/build-llama.sh
+@@ -1,6 +1,6 @@
+ #!/bin/bash
+ # Clone llama.cpp master and build it with Metal (on by default on Apple Silicon).
+-set -o pipefail
++set -euo pipefail
+ cd "$(dirname "$0")/.."
+ # Xcode 26.2 is active but the Command Line Tools ship the macOS 27.2 SDK; mixing them breaks the linker.
+ # Use the Command Line Tools toolchain for this build only (no system change).
+@@ -12,6 +12,6 @@
+ git log -1 --format='commit %h  %cd  %s'
+ cmake -B build -DBUILD_SHARED_LIBS=OFF -DGGML_METAL=ON -DLLAMA_CURL=ON -DCMAKE_BUILD_TYPE=Release
+ cmake --build build --config Release -j "$(sysctl -n hw.ncpu)" --target llama-server llama-cli llama-bench llama-gguf-split
+-echo "=== build ended $(date '+%H:%M:%S MYT') exit $? ==="
++echo "=== build ended $(date '+%H:%M:%S MYT') exit 0 ==="
+ ls -la build/bin
+ ./build/bin/llama-server --version
+diff --git a/scripts/chat.sh b/scripts/chat.sh
+new file mode 100644
+index 0000000000000000000000000000000000000000..5cc1d8e445d5016125176a3ca10c0630abf4e6f3
+--- /dev/null
++++ b/scripts/chat.sh
+@@ -0,0 +1,30 @@
++#!/bin/bash
++# Open the local model in OpenCode, with playground as its working directory.
++set -euo pipefail
++cd "$(dirname "$0")/.."
++
++port=${PORT:-9931}
++if [[ ! $port =~ ^[0-9]+$ ]]; then
++  echo 'PORT must be a numeric TCP port.' >&2
++  exit 1
++fi
++api="http://127.0.0.1:$port/v1"
++if ! curl --noproxy '*' -fsS --max-time 5 "$api/models" >/dev/null; then
++  printf 'No server answered at %s/models. Run PORT=%q scripts/start-server.sh.\n' "$api" "$port" >&2
++  exit 1
++fi
++client=$PWD/tools/node_modules/.bin/opencode
++if [[ ! -x $client ]]; then
++  client=opencode
++  if ! command -v opencode >/dev/null; then
++    echo 'OpenCode is missing. Run scripts/install-tools.sh.' >&2
++    exit 1
++  fi
++fi
++export OPENCODE_CONFIG="$PWD/config/opencode.json"
++if [[ $port != 9931 ]]; then
++  export OPENCODE_CONFIG_CONTENT="{\"provider\":{\"llama.cpp\":{\"options\":{\"baseURL\":\"$api\"}}}}"
++fi
++mkdir -p playground
++cd playground
++exec "$client" "$@"
+diff --git a/scripts/download-model.sh b/scripts/download-model.sh
+index be1d3c382adcfa12cb3dcaa7d33c8593a0a2116c..4c521c4014e412f8b1f57970e8ca65eb2ed85aad
+--- a/scripts/download-model.sh
++++ b/scripts/download-model.sh
+@@ -1,6 +1,6 @@
+ #!/bin/bash
+ # Download Unsloth's Qwen4-35B-A3B UD-Q4_K_XL (2 shards, ~36 GB) plus the vision projector.
+-set -o pipefail
++set -euo pipefail
+ cd "$(dirname "$0")/.."
+ export PATH="$HOME/.local/bin:$PATH"
+ # The Xet transfer backend stalled on this Mac (150 KB in a minute). Plain HTTPS did ~25 MB/s, so turn Xet off.
+@@ -9,8 +9,8 @@
+ echo "=== download $QUANT started $(date '+%H:%M:%S MYT') ==="
+ # Two separate calls: a second name after --include is read as a filename and the pattern is ignored.
+ hf download unsloth/Qwen4-35B-A3B-GGUF mmproj-F16.gguf --local-dir models/Qwen4-35B-A3B-GGUF || exit 1
+-hf download unsloth/Qwen4-35B-A3B-GGUF --include "$QUANT/*" --local-dir models/Qwen4-35B-A3B-GGUF
+-rc=$?
++rc=0
++hf download unsloth/Qwen4-35B-A3B-GGUF --include "$QUANT/*" --local-dir models/Qwen4-35B-A3B-GGUF || rc=$?
+ echo "=== download ended $(date '+%H:%M:%S MYT') exit $rc ==="
+-du -sh models/Qwen4-35B-A3B-GGUF/*
+-exit $rc
++du -sh models/Qwen4-35B-A3B-GGUF/* || true
++exit "$rc"
+diff --git a/scripts/install-tools.sh b/scripts/install-tools.sh
+new file mode 100644
+index 0000000000000000000000000000000000000000..b3b35052e096ec7333e9e889daa8c8db66c37750
+--- /dev/null
++++ b/scripts/install-tools.sh
+@@ -0,0 +1,25 @@
++#!/bin/bash
++# Install the Hugging Face CLI in uv's user tool environment and OpenCode in tools/.
++set -euo pipefail
++cd "$(dirname "$0")/.."
++export PATH="$HOME/.local/bin:$PATH"
++
++missing=0
++for tool in uv npm cmake git; do
++  if ! command -v "$tool" >/dev/null; then
++    case $tool in
++      uv) hint="Install uv from docs.astral.sh/uv/getting-started/installation/." ;;
++      npm) hint="Install Node.js with npm from nodejs.org." ;;
++      cmake) hint="Install CMake from cmake.org/download and add cmake to PATH." ;;
++      git) hint="Install Apple's Command Line Tools with xcode-select --install." ;;
++    esac
++    printf 'Missing %s. %s\n' "$tool" "$hint" >&2
++    missing=1
++  fi
++done
++if (( missing )); then exit 1; fi
++
++if ! command -v hf >/dev/null; then
++  uv tool install 'huggingface_hub[hf_xet]'
++fi
++npm install --prefix tools opencode-ai@1.19.6
+diff --git a/scripts/monitor.sh b/scripts/monitor.sh
+index fc8fa5d855e23a15ecbbf6263bc8f8affcd1afd8..642a31301cd4913302ba1467e0d40e717d54235b
+--- a/scripts/monitor.sh
++++ b/scripts/monitor.sh
+@@ -1,5 +1,7 @@
+ #!/bin/bash
+ # Prints memory pressure, swap and the biggest memory users every 5 seconds.
++set -uo pipefail  # Keep sampling if an individual reading fails.
++cd "$(dirname "$0")/.." || exit 1
+ while true; do
+   clear
+   date "+%H:%M:%S MYT"
+diff --git a/scripts/serve-test.sh b/scripts/serve-test.sh
+deleted file mode 100644
+index 41ede7ea3d3fcb4b75c564de552800d65277af9d..0000000000000000000000000000000000000000
+--- a/scripts/serve-test.sh
++++ /dev/null
+@@ -1,16 +0,0 @@
+-#!/bin/bash
+-# First test run of llama-server, Unsloth's recommended flags for thinking mode, local files.
+-cd "$(dirname "$0")/.."
+-MODEL=models/Qwen4-35B-A3B-GGUF/UD-Q4_K_XL/Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf
+-CTX="${CTX:-32768}"
+-EXTRA="$*"
+-echo "=== llama-server start $(date '+%H:%M:%S MYT') ctx=$CTX extra='$EXTRA' ==="
+-exec llama.cpp/build/bin/llama-server \
+-  -m "$MODEL" \
+-  --mmproj models/Qwen4-35B-A3B-GGUF/mmproj-F16.gguf \
+-  --load-mode mmap --lazy-mode on -ot per_layer_token_embd=CPU \
+-  -c "$CTX" \
+-  --alias qwen4-35b-a3b \
+-  --host 127.0.0.1 --port 9931 \
+-  --temp 1.0 --top-p 0.95 --top-k 20 --min-p 0.0 \
+-  $EXTRA
+diff --git a/scripts/start-server.sh b/scripts/start-server.sh
+new file mode 100644
+index 0000000000000000000000000000000000000000..98bf9504e8c48fd6eb2fd9479e9352e97d97fe13
+--- /dev/null
++++ b/scripts/start-server.sh
+@@ -0,0 +1,44 @@
++#!/bin/bash
++# Serve the local GGUF in the foreground with the settings used in run 2.
++set -euo pipefail
++cd "$(dirname "$0")/.."
++
++server=llama.cpp/build/bin/llama-server
++models=models/Qwen4-35B-A3B-GGUF
++quant=${QUANT:-UD-Q4_K_XL}
++port=${PORT:-9931}
++projector=$models/mmproj-F16.gguf
++
++if [[ ! -f $server || ! -x $server ]]; then
++  echo "Missing executable $server. Run scripts/build-llama.sh." >&2
++  exit 1
++fi
++shopt -s nullglob
++shards=("$models/$quant/"*-00001-of-*.gguf)
++if [[ ${#shards[@]} != 1 || ! -f ${shards[0]:-} ]]; then
++  printf 'Expected one first model shard in %s/%s. Run scripts/download-model.sh %q.\n' "$models" "$quant" "$quant" >&2
++  exit 1
++fi
++args=(-m "${shards[0]}")
++if [[ ${NO_VISION:-0} != 1 ]]; then
++  if [[ ! -f $projector ]]; then
++    printf 'Missing %s. Run scripts/download-model.sh %q.\n' "$projector" "$quant" >&2
++    exit 1
++  fi
++  args+=(--mmproj "$projector")
++fi
++args+=(--load-mode mmap --lazy-mode on -ot per_layer_token_embd=CPU
++       -c "${CTX:-32768}" --alias qwen4-35b-a3b --host 127.0.0.1 --port "$port")
++if [[ ${THINKING:-on} == off ]]; then
++  args+=(--reasoning off --temp 0.7 --top-p 0.8 --presence-penalty 1.5)
++else
++  args+=(--temp 1.0 --top-p 0.95 --top-k 20 --min-p 0.0)
++fi
++if [[ ${NO_MTP:-0} != 1 ]]; then
++  args+=(--spec-type draft-mtp --spec-draft-n-max 2)
++fi
++
++printf 'Web chat: http://127.0.0.1:%s/\n' "$port"
++printf '%q ' "$server" "${args[@]}"
++printf '\n'
++exec "$server" "${args[@]}"
+diff --git a/scripts/teardown.sh b/scripts/teardown.sh
+new file mode 100644
+index 0000000000000000000000000000000000000000..897a6cd730043be8f5a3733a5c2832e94f09f1c5
+--- /dev/null
++++ b/scripts/teardown.sh
+@@ -0,0 +1,117 @@
++#!/bin/bash
++# Preview project cleanup, or stop the local server and remove the listed items with --yes.
++set -euo pipefail
++cd "$(dirname "$0")/.."
++
++apply=0
++logout=0
++for option in "$@"; do
++  case $option in
++    --yes) apply=1 ;;
++    --logout) logout=1 ;;
++    *) echo "Usage: $0 [--yes] [--logout]" >&2; exit 2 ;;
++  esac
++done
++
++fail() { echo "$*" >&2; exit 1; }
++repo=$(pwd -P)
++[[ ${HOME:-} == /* && -d $HOME ]] || fail 'HOME must be an existing absolute directory.'
++user_home=$(cd "$HOME" && pwd -P)
++[[ $user_home != / && $repo != / && $repo != "$user_home" ]] || fail 'Unsafe project or home directory.'
++export PATH="$HOME/.local/bin:$PATH"
++
++hf_cache="$user_home/.cache/huggingface/hub"
++hf_model=models--unsloth--Qwen4-35B-A3B-GGUF
++targets=("$repo/llama.cpp" "$repo/models" "$repo/tools" "$repo/playground"
++         "$user_home/.config/opencode" "$user_home/.local/share/opencode"
++         "$user_home/.cache/opencode" "$user_home/.local/state/opencode"
++         "$hf_cache/$hf_model" "$hf_cache/.locks/$hf_model")
++
++# Only the literal targets above may reach rm. A link at the leaf can be
++# unlinked safely, but a link higher up could redirect removal elsewhere.
++check_target() {
++  local path=$1 parent
++  [[ $path == /* && $path != / && $path != "$user_home" &&
++     $user_home != "$path/"* && $path != "$repo" && $repo != "$path/"* ]] ||
++    fail "Unsafe cleanup path: $path"
++  parent=${path%/*}
++  while [[ $parent != "$repo" && $parent != "$user_home" ]]; do
++    [[ -n $parent && ! -L $parent ]] || fail "Unsafe parent of $path: $parent"
++    parent=${parent%/*}
++  done
++}
++
++size_of() {
++  if [[ -e $1 || -L $1 ]]; then
++    du -sh "$1" | awk '{print $1}'
++  else
++    printf '0 (absent)'
++  fi
++}
++
++server="$repo/llama.cpp/build/bin/llama-server"
++server_pids() {
++  local records status=0 record
++  [[ -f $server ]] || return 0
++  # Match the executable mapped by the process, including older launches
++  # without a PID file. Other checkouts may have the same process name.
++  records=$(lsof -nP -a -d txt -Fp "$server" 2>&1) || status=$?
++  [[ $status == 1 && -z $records ]] && return 0  # lsof found no matches
++  if (( status != 0 )); then echo "$records" >&2; return 1; fi
++  while IFS= read -r record; do
++    [[ $record == ftxt ]] && continue
++    [[ $record =~ ^p([1-9][0-9]*)$ ]] || { echo "$record" >&2; return 1; }
++    printf '%s\n' "${BASH_REMATCH[1]}"
++  done <<< "$records"
++}
++
++if (( apply )); then echo 'Applying teardown.'; else echo 'Dry run. Pass --yes to apply.'; fi
++echo 'Free disk before:'
++df -h "$repo"
++for path in "${targets[@]}"; do
++  check_target "$path"
++  size=$(size_of "$path")
++  printf 'Remove %s  [%s]\n' "$path" "$size"
++done
++
++uv_dir=${UV_TOOL_DIR:-${XDG_DATA_HOME:-$user_home/.local/share}/uv/tools}
++if command -v uv >/dev/null; then uv_dir=$(uv tool dir); fi
++hf_tool="$uv_dir/huggingface-hub"
++size=$(size_of "$hf_tool")
++if (( logout )); then echo 'Run hf auth logout'; fi
++printf 'Run uv tool uninstall huggingface-hub  [%s at %s]\n' "$size" "$hf_tool"
++
++if [[ -L $repo/llama.cpp || -L $repo/llama.cpp/build || -L $repo/llama.cpp/build/bin || -L $server ]]; then
++  fail "Cannot verify server ownership through a symlink: $server"
++fi
++if pids=$(server_pids); then
++  printf 'Stop server %s  [PIDs: %s]\n' "$server" "${pids:-none}"
++elif (( apply )); then
++  fail 'Cannot identify the project server safely.'
++else
++  echo "Would check for and stop $server (process inspection unavailable)."
++fi
++
++if (( apply )); then
++  if [[ -n $pids ]]; then
++    while IFS= read -r pid; do
++      current=$(server_pids)
++      if grep -Fxq "$pid" <<< "$current"; then kill -TERM "$pid"; fi
++    done <<< "$pids"
++    for ((i=0; i<10; i++)); do
++      current=$(server_pids)
++      [[ -z $current ]] && break
++      sleep 1
++    done
++    current=$(server_pids)
++    [[ -z $current ]] || fail 'Project server is still running. Cleanup stopped.'
++  fi
++  if (( logout )); then hf auth logout; fi
++  if [[ -d $hf_tool ]]; then uv tool uninstall huggingface-hub; fi
++  for path in "${targets[@]}"; do
++    check_target "$path"
++    rm -rf -- "$path"
++  done
++fi
++echo 'Free disk after:'
++df -h "$repo"
+
+codex
+The first dry run exposed two macOS output details: `du -h` pads some sizes with spaces, and `lsof` includes an `ftxt` record alongside the PID. I fixed both parsers and will rerun the preview against the live server without signaling it.
+exec
+/bin/bash -lc "rg -n 'spec-type|spec-draft|--top-k|load-mode' specs/2026-12-05-scripts-spec.md scripts/start-server.sh; ls -li logs/server-run1.log logs/server-run2-mtp.log; git diff --name-only -- logs bench config installed.md" in ~/Development/AI/Qwen4
+ succeeded in 0ms:
+specs/2026-12-05-scripts-spec.md:8:- scripts/download-model.sh: hf download with HF_HUB_DISABLE_XET=1, two separate calls (mmproj, then quant folder).
+specs/2026-12-05-scripts-spec.md:13:   `-m <shard 1> --mmproj <mmproj-F16> --load-mode mmap --lazy-mode on -ot per_layer_token_embd=CPU -c $CTX --alias qwen4-35b-a3b --host 127.0.0.1 --port $PORT --temp 1.0 --top-p 0.95 --top-k 20 --min-p 0.0 --spec-type draft-mtp --spec-draft-n-max 2`.
+specs/2026-12-05-scripts-spec.md:25:Only edit files inside this repo. No sudo, no installs, no network, do not run the scripts that delete or download (teardown with --yes, download-model.sh, build-llama.sh). You MAY run `bash -n` and `shellcheck` if present, and teardown.sh in dry-run mode, and start-server.sh with a missing-model QUANT to check the error. Do not commit. Write a short factual log to logs/codex-scripts.md with what you changed and real check results, ending with a table of the requirements 1-6 and PASS/FAIL.
+scripts/start-server.sh:19:  printf 'Expected one first model shard in %s/%s. Run scripts/download-model.sh %q.\n' "$models" "$quant" "$quant" >&2
+scripts/start-server.sh:25:    printf 'Missing %s. Run scripts/download-model.sh %q.\n' "$projector" "$quant" >&2
+scripts/start-server.sh:30:args+=(--load-mode mmap --lazy-mode on -ot per_layer_token_embd=CPU
+scripts/start-server.sh:35:  args+=(--temp 1.0 --top-p 0.95 --top-k 20 --min-p 0.0)
+scripts/start-server.sh:38:  args+=(--spec-type draft-mtp --spec-draft-n-max 2)
+110648466 -rw-r--r--@ 1 user  staff  8918 Dec  5 17:16 logs/server-run1.log
+110648955 -rw-r--r--@ 1 user  staff  9602 Dec  5 17:18 logs/server-run2-mtp.log
+
+exec
+/bin/bash -lc "for script in scripts/*.sh 'Watch Qwen4.command'; do /bin/bash -n \""'$script" || exit 1; done; git diff --check' in ~/Development/AI/Qwen4
+ succeeded in 0ms:
+exec
+/bin/bash -lc 'cd / && ~/Development/AI/Qwen4/scripts/teardown.sh' in ~/Development/AI/Qwen4
+ succeeded in 110ms:
+Dry run. Pass --yes to apply.
+Free disk before:
+Filesystem      Size    Used   Avail Capacity iused ifree %iused  Mounted on
+/dev/disk3s5   460Gi   299Gi   134Gi    70%    4.1M  1.4G    0%   /System/Volumes/Data
+Remove ~/Development/AI/Qwen4/llama.cpp  [493M]
+Remove ~/Development/AI/Qwen4/models  [35G]
+Remove ~/Development/AI/Qwen4/tools  [930M]
+Remove ~/Development/AI/Qwen4/playground  [4.0K]
+Remove ~/.config/opencode  [62M]
+Remove ~/.local/share/opencode  [480K]
+Remove ~/.cache/opencode  [6.5M]
+Remove ~/.local/state/opencode  [0B]
+Remove ~/.cache/huggingface/hub/models--unsloth--Qwen4-35B-A3B-GGUF  [4.0K]
+Remove ~/.cache/huggingface/hub/.locks/models--unsloth--Qwen4-35B-A3B-GGUF  [0 (absent)]
+Run uv tool uninstall huggingface-hub  [22M at ~/.local/share/uv/tools/huggingface-hub]
+Stop server ~/Development/AI/Qwen4/llama.cpp/build/bin/llama-server  [PIDs: 33674]
+Free disk after:
+Filesystem      Size    Used   Avail Capacity iused ifree %iused  Mounted on
+/dev/disk3s5   460Gi   299Gi   134Gi    70%    4.1M  1.4G    0%   /System/Volumes/Data
+
+exec
+/bin/bash -lc "git diff --numstat; date '+%Y-%m-%d %H:%M %Z'" in ~/Development/AI/Qwen4
+ succeeded in 0ms:
+4	0	LOG.md
+2	2	scripts/build-llama.sh
+5	5	scripts/download-model.sh
+2	0	scripts/monitor.sh
+0	16	scripts/serve-test.sh
+2026-12-05 17:21 +08
+
+exec
+/bin/bash -lc "python3 - <<'PY'
+from pathlib import Path
+import shlex, re
+source = Path('scripts/start-server.sh').read_text()
+spec = Path('specs/2026-12-05-scripts-spec.md').read_text()
+groups = [shlex.split(s) for s in re.findall(r'"'^'"\\s*args\\+?=\\((.*?)\\)"'$'"', source, re.M | re.S)]
+assert len(groups) == 6
+expected = shlex.split(re.search(r'"'`(-m <shard 1>.*?)`'"', spec).group(1).replace('<shard 1>', '"'${shards[0]}'"').replace('<mmproj-F16>', '"'$projector'"').replace('"'$CTX'"', '"'${CTX:-32768}'"').replace('"'$PORT'"', '"'$port'"'))
+assert groups[0] + groups[1] + groups[2] + groups[4] + groups[5] == expected
+assert groups[3] == shlex.split('--reasoning off --temp 0.7 --top-p 0.8 --presence-penalty 1.5')
+assert 'exec \""'$server" "${args[@]}"'"' in source
+print(f'{len(expected)} default argv tokens match the spec in order. THINKING=off sampling matches.')
+PY" in ~/Development/AI/Qwen4
+ succeeded in 0ms:
+30 default argv tokens match the spec in order. THINKING=off sampling matches.
+
+exec
+/bin/bash -lc "python3 - <<'PY'
+from pathlib import Path
+import subprocess
+repo = Path.cwd()
+home = Path.home()
+paths = [repo / name for name in ('llama.cpp', 'models', 'tools', 'playground')]
+paths.extend(home / name for name in ('.config/opencode', '.local/share/opencode', '.cache/opencode', '.local/state/opencode', '.local/share/uv/tools/huggingface-hub', '.cache/huggingface/hub/models--unsloth--Qwen4-35B-A3B-GGUF', '.cache/huggingface/hub/.locks/models--unsloth--Qwen4-35B-A3B-GGUF'))
+def identities():
+    return [p.lstat().st_ino if p.exists() or p.is_symlink() else None for p in paths]
+before = identities()
+preview = subprocess.run([repo / 'scripts/teardown.sh', '--logout'], cwd='/', capture_output=True, text=True, check=True)
+assert 'Run hf auth logout' in preview.stdout
+assert all(str(p) in preview.stdout for p in paths)
+assert before == identities()
+print('Dry run with --logout listed all 11 paths and logout. All target inodes and absences matched before and after.')
+PY" in ~/Development/AI/Qwen4
+ succeeded in 235ms:
+Dry run with --logout listed all 11 paths and logout. All target inodes and absences matched before and after.
+
+apply patch
+patch: completed
+~/Development/AI/Qwen4/scripts/teardown.sh
+diff --git a/scripts/build-llama.sh b/scripts/build-llama.sh
+index fcef87e6e51287500be88a0494803d6d53d8cf2c..601371ad09383e0f69128d66994fba086e94b64f
+--- a/scripts/build-llama.sh
++++ b/scripts/build-llama.sh
+@@ -1,6 +1,6 @@
+ #!/bin/bash
+ # Clone llama.cpp master and build it with Metal (on by default on Apple Silicon).
+-set -o pipefail
++set -euo pipefail
+ cd "$(dirname "$0")/.."
+ # Xcode 26.2 is active but the Command Line Tools ship the macOS 27.2 SDK; mixing them breaks the linker.
+ # Use the Command Line Tools toolchain for this build only (no system change).
+@@ -12,6 +12,6 @@
+ git log -1 --format='commit %h  %cd  %s'
+ cmake -B build -DBUILD_SHARED_LIBS=OFF -DGGML_METAL=ON -DLLAMA_CURL=ON -DCMAKE_BUILD_TYPE=Release
+ cmake --build build --config Release -j "$(sysctl -n hw.ncpu)" --target llama-server llama-cli llama-bench llama-gguf-split
+-echo "=== build ended $(date '+%H:%M:%S MYT') exit $? ==="
++echo "=== build ended $(date '+%H:%M:%S MYT') exit 0 ==="
+ ls -la build/bin
+ ./build/bin/llama-server --version
+diff --git a/scripts/chat.sh b/scripts/chat.sh
+new file mode 100644
+index 0000000000000000000000000000000000000000..5cc1d8e445d5016125176a3ca10c0630abf4e6f3
+--- /dev/null
++++ b/scripts/chat.sh
+@@ -0,0 +1,30 @@
++#!/bin/bash
++# Open the local model in OpenCode, with playground as its working directory.
++set -euo pipefail
++cd "$(dirname "$0")/.."
++
++port=${PORT:-9931}
++if [[ ! $port =~ ^[0-9]+$ ]]; then
++  echo 'PORT must be a numeric TCP port.' >&2
++  exit 1
++fi
++api="http://127.0.0.1:$port/v1"
++if ! curl --noproxy '*' -fsS --max-time 5 "$api/models" >/dev/null; then
++  printf 'No server answered at %s/models. Run PORT=%q scripts/start-server.sh.\n' "$api" "$port" >&2
++  exit 1
++fi
++client=$PWD/tools/node_modules/.bin/opencode
++if [[ ! -x $client ]]; then
++  client=opencode
++  if ! command -v opencode >/dev/null; then
++    echo 'OpenCode is missing. Run scripts/install-tools.sh.' >&2
++    exit 1
++  fi
++fi
++export OPENCODE_CONFIG="$PWD/config/opencode.json"
++if [[ $port != 9931 ]]; then
++  export OPENCODE_CONFIG_CONTENT="{\"provider\":{\"llama.cpp\":{\"options\":{\"baseURL\":\"$api\"}}}}"
++fi
++mkdir -p playground
++cd playground
++exec "$client" "$@"
+diff --git a/scripts/download-model.sh b/scripts/download-model.sh
+index be1d3c382adcfa12cb3dcaa7d33c8593a0a2116c..4c521c4014e412f8b1f57970e8ca65eb2ed85aad
+--- a/scripts/download-model.sh
++++ b/scripts/download-model.sh
+@@ -1,6 +1,6 @@
+ #!/bin/bash
+ # Download Unsloth's Qwen4-35B-A3B UD-Q4_K_XL (2 shards, ~36 GB) plus the vision projector.
+-set -o pipefail
++set -euo pipefail
+ cd "$(dirname "$0")/.."
+ export PATH="$HOME/.local/bin:$PATH"
+ # The Xet transfer backend stalled on this Mac (150 KB in a minute). Plain HTTPS did ~25 MB/s, so turn Xet off.
+@@ -9,8 +9,8 @@
+ echo "=== download $QUANT started $(date '+%H:%M:%S MYT') ==="
+ # Two separate calls: a second name after --include is read as a filename and the pattern is ignored.
+ hf download unsloth/Qwen4-35B-A3B-GGUF mmproj-F16.gguf --local-dir models/Qwen4-35B-A3B-GGUF || exit 1
+-hf download unsloth/Qwen4-35B-A3B-GGUF --include "$QUANT/*" --local-dir models/Qwen4-35B-A3B-GGUF
+-rc=$?
++rc=0
++hf download unsloth/Qwen4-35B-A3B-GGUF --include "$QUANT/*" --local-dir models/Qwen4-35B-A3B-GGUF || rc=$?
+ echo "=== download ended $(date '+%H:%M:%S MYT') exit $rc ==="
+-du -sh models/Qwen4-35B-A3B-GGUF/*
+-exit $rc
++du -sh models/Qwen4-35B-A3B-GGUF/* || true
++exit "$rc"
+diff --git a/scripts/install-tools.sh b/scripts/install-tools.sh
+new file mode 100644
+index 0000000000000000000000000000000000000000..b3b35052e096ec7333e9e889daa8c8db66c37750
+--- /dev/null
++++ b/scripts/install-tools.sh
+@@ -0,0 +1,25 @@
++#!/bin/bash
++# Install the Hugging Face CLI in uv's user tool environment and OpenCode in tools/.
++set -euo pipefail
++cd "$(dirname "$0")/.."
++export PATH="$HOME/.local/bin:$PATH"
++
++missing=0
++for tool in uv npm cmake git; do
++  if ! command -v "$tool" >/dev/null; then
++    case $tool in
++      uv) hint="Install uv from docs.astral.sh/uv/getting-started/installation/." ;;
++      npm) hint="Install Node.js with npm from nodejs.org." ;;
++      cmake) hint="Install CMake from cmake.org/download and add cmake to PATH." ;;
++      git) hint="Install Apple's Command Line Tools with xcode-select --install." ;;
++    esac
++    printf 'Missing %s. %s\n' "$tool" "$hint" >&2
++    missing=1
++  fi
++done
++if (( missing )); then exit 1; fi
++
++if ! command -v hf >/dev/null; then
++  uv tool install 'huggingface_hub[hf_xet]'
++fi
++npm install --prefix tools opencode-ai@1.19.6
+diff --git a/scripts/monitor.sh b/scripts/monitor.sh
+index fc8fa5d855e23a15ecbbf6263bc8f8affcd1afd8..642a31301cd4913302ba1467e0d40e717d54235b
+--- a/scripts/monitor.sh
++++ b/scripts/monitor.sh
+@@ -1,5 +1,7 @@
+ #!/bin/bash
+ # Prints memory pressure, swap and the biggest memory users every 5 seconds.
++set -uo pipefail  # Keep sampling if an individual reading fails.
++cd "$(dirname "$0")/.." || exit 1
+ while true; do
+   clear
+   date "+%H:%M:%S MYT"
+diff --git a/scripts/serve-test.sh b/scripts/serve-test.sh
+deleted file mode 100644
+index 41ede7ea3d3fcb4b75c564de552800d65277af9d..0000000000000000000000000000000000000000
+--- a/scripts/serve-test.sh
++++ /dev/null
+@@ -1,16 +0,0 @@
+-#!/bin/bash
+-# First test run of llama-server, Unsloth's recommended flags for thinking mode, local files.
+-cd "$(dirname "$0")/.."
+-MODEL=models/Qwen4-35B-A3B-GGUF/UD-Q4_K_XL/Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf
+-CTX="${CTX:-32768}"
+-EXTRA="$*"
+-echo "=== llama-server start $(date '+%H:%M:%S MYT') ctx=$CTX extra='$EXTRA' ==="
+-exec llama.cpp/build/bin/llama-server \
+-  -m "$MODEL" \
+-  --mmproj models/Qwen4-35B-A3B-GGUF/mmproj-F16.gguf \
+-  --load-mode mmap --lazy-mode on -ot per_layer_token_embd=CPU \
+-  -c "$CTX" \
+-  --alias qwen4-35b-a3b \
+-  --host 127.0.0.1 --port 9931 \
+-  --temp 1.0 --top-p 0.95 --top-k 20 --min-p 0.0 \
+-  $EXTRA
+diff --git a/scripts/start-server.sh b/scripts/start-server.sh
+new file mode 100644
+index 0000000000000000000000000000000000000000..98bf9504e8c48fd6eb2fd9479e9352e97d97fe13
+--- /dev/null
++++ b/scripts/start-server.sh
+@@ -0,0 +1,44 @@
++#!/bin/bash
++# Serve the local GGUF in the foreground with the settings used in run 2.
++set -euo pipefail
++cd "$(dirname "$0")/.."
++
++server=llama.cpp/build/bin/llama-server
++models=models/Qwen4-35B-A3B-GGUF
++quant=${QUANT:-UD-Q4_K_XL}
++port=${PORT:-9931}
++projector=$models/mmproj-F16.gguf
++
++if [[ ! -f $server || ! -x $server ]]; then
++  echo "Missing executable $server. Run scripts/build-llama.sh." >&2
++  exit 1
++fi
++shopt -s nullglob
++shards=("$models/$quant/"*-00001-of-*.gguf)
++if [[ ${#shards[@]} != 1 || ! -f ${shards[0]:-} ]]; then
++  printf 'Expected one first model shard in %s/%s. Run scripts/download-model.sh %q.\n' "$models" "$quant" "$quant" >&2
++  exit 1
++fi
++args=(-m "${shards[0]}")
++if [[ ${NO_VISION:-0} != 1 ]]; then
++  if [[ ! -f $projector ]]; then
++    printf 'Missing %s. Run scripts/download-model.sh %q.\n' "$projector" "$quant" >&2
++    exit 1
++  fi
++  args+=(--mmproj "$projector")
++fi
++args+=(--load-mode mmap --lazy-mode on -ot per_layer_token_embd=CPU
++       -c "${CTX:-32768}" --alias qwen4-35b-a3b --host 127.0.0.1 --port "$port")
++if [[ ${THINKING:-on} == off ]]; then
++  args+=(--reasoning off --temp 0.7 --top-p 0.8 --presence-penalty 1.5)
++else
++  args+=(--temp 1.0 --top-p 0.95 --top-k 20 --min-p 0.0)
++fi
++if [[ ${NO_MTP:-0} != 1 ]]; then
++  args+=(--spec-type draft-mtp --spec-draft-n-max 2)
++fi
++
++printf 'Web chat: http://127.0.0.1:%s/\n' "$port"
++printf '%q ' "$server" "${args[@]}"
++printf '\n'
++exec "$server" "${args[@]}"
+diff --git a/scripts/teardown.sh b/scripts/teardown.sh
+new file mode 100644
+index 0000000000000000000000000000000000000000..721111bef379d09592dc368819c0c67e30714d78
+--- /dev/null
++++ b/scripts/teardown.sh
+@@ -0,0 +1,117 @@
++#!/bin/bash
++# Preview project cleanup, or stop the local server and remove the listed items with --yes.
++set -euo pipefail
++cd "$(dirname "$0")/.."
++
++apply=0
++logout=0
++for option in "$@"; do
++  case $option in
++    --yes) apply=1 ;;
++    --logout) logout=1 ;;
++    *) echo "Usage: $0 [--yes] [--logout]" >&2; exit 2 ;;
++  esac
++done
++
++fail() { echo "$*" >&2; exit 1; }
++repo=$(pwd -P)
++[[ ${HOME:-} == /* && -d $HOME ]] || fail 'HOME must be an existing absolute directory.'
++user_home=$(cd "$HOME" && pwd -P)
++[[ $user_home != / && $repo != / && $repo != "$user_home" ]] || fail 'Unsafe project or home directory.'
++export PATH="$HOME/.local/bin:$PATH"
++
++hf_cache="$user_home/.cache/huggingface/hub"
++hf_model=models--unsloth--Qwen4-35B-A3B-GGUF
++targets=("$repo/llama.cpp" "$repo/models" "$repo/tools" "$repo/playground"
++         "$user_home/.config/opencode" "$user_home/.local/share/opencode"
++         "$user_home/.cache/opencode" "$user_home/.local/state/opencode"
++         "$hf_cache/$hf_model" "$hf_cache/.locks/$hf_model")
++
++# Only the literal targets above may reach rm. A link at the leaf can be
++# unlinked safely, but a link higher up could redirect removal elsewhere.
++check_target() {
++  local path=$1 parent
++  [[ $path == /* && $path != / && $path != "$user_home" &&
++     $user_home != "$path/"* && $path != "$repo" && $repo != "$path/"* ]] ||
++    fail "Unsafe cleanup path: $path"
++  parent=${path%/*}
++  while [[ $parent != "$repo" && $parent != "$user_home" ]]; do
++    [[ -n $parent && ! -L $parent ]] || fail "Unsafe parent of $path: $parent"
++    parent=${parent%/*}
++  done
++}
++
++size_of() {
++  if [[ -e $1 || -L $1 ]]; then
++    du -sh "$1" | awk '{print $1}'
++  else
++    printf '0 (absent)'
++  fi
++}
++
++server="$repo/llama.cpp/build/bin/llama-server"
++server_pids() {
++  local records status=0 record
++  [[ -f $server ]] || return 0
++  # Match the executable mapped by the process, including older launches
++  # without a PID file. Other checkouts may have the same process name.
++  records=$(lsof -nP -a -c '/^llama-server$/' -d txt -Fp "$server" 2>&1) || status=$?
++  [[ $status == 1 && -z $records ]] && return 0  # lsof found no matches
++  if (( status != 0 )); then echo "$records" >&2; return 1; fi
++  while IFS= read -r record; do
++    [[ $record == ftxt ]] && continue
++    [[ $record =~ ^p([1-9][0-9]*)$ ]] || { echo "$record" >&2; return 1; }
++    printf '%s\n' "${BASH_REMATCH[1]}"
++  done <<< "$records"
++}
++
++if (( apply )); then echo 'Applying teardown.'; else echo 'Dry run. Pass --yes to apply.'; fi
++echo 'Free disk before:'
++df -h "$repo"
++for path in "${targets[@]}"; do
++  check_target "$path"
++  size=$(size_of "$path")
++  printf 'Remove %s  [%s]\n' "$path" "$size"
++done
++
++uv_dir=${UV_TOOL_DIR:-${XDG_DATA_HOME:-$user_home/.local/share}/uv/tools}
++if command -v uv >/dev/null; then uv_dir=$(uv tool dir); fi
++hf_tool="$uv_dir/huggingface-hub"
++size=$(size_of "$hf_tool")
++if (( logout )); then echo 'Run hf auth logout'; fi
++printf 'Run uv tool uninstall huggingface-hub  [%s at %s]\n' "$size" "$hf_tool"
++
++if [[ -L $repo/llama.cpp || -L $repo/llama.cpp/build || -L $repo/llama.cpp/build/bin || -L $server ]]; then
++  fail "Cannot verify server ownership through a symlink: $server"
++fi
++if pids=$(server_pids); then
++  printf 'Stop server %s  [PIDs: %s]\n' "$server" "${pids:-none}"
++elif (( apply )); then
++  fail 'Cannot identify the project server safely.'
++else
++  echo "Would check for and stop $server (process inspection unavailable)."
++fi
++
++if (( apply )); then
++  if [[ -n $pids ]]; then
++    while IFS= read -r pid; do
++      current=$(server_pids)
++      if grep -Fxq "$pid" <<< "$current"; then kill -TERM "$pid"; fi
++    done <<< "$pids"
++    for ((i=0; i<10; i++)); do
++      current=$(server_pids)
++      [[ -z $current ]] && break
++      sleep 1
++    done
++    current=$(server_pids)
++    [[ -z $current ]] || fail 'Project server is still running. Cleanup stopped.'
++  fi
++  if (( logout )); then hf auth logout; fi
++  if [[ -d $hf_tool ]]; then uv tool uninstall huggingface-hub; fi
++  for path in "${targets[@]}"; do
++    check_target "$path"
++    rm -rf -- "$path"
++  done
++fi
++echo 'Free disk after:'
++df -h "$repo"
+
+exec
+/bin/bash -lc "for script in scripts/*.sh 'Watch Qwen4.command'; do /bin/bash -n \""'$script" || exit 1; done; git diff --check' in ~/Development/AI/Qwen4
+ succeeded in 0ms:
+exec
+/bin/bash -lc ./scripts/teardown.sh in ~/Development/AI/Qwen4
+ succeeded in 28ms:
+Dry run. Pass --yes to apply.
+Free disk before:
+Filesystem      Size    Used   Avail Capacity iused ifree %iused  Mounted on
+/dev/disk3s5   460Gi   299Gi   134Gi    70%    4.1M  1.4G    0%   /System/Volumes/Data
+Remove ~/Development/AI/Qwen4/llama.cpp  [493M]
+Remove ~/Development/AI/Qwen4/models  [35G]
+Remove ~/Development/AI/Qwen4/tools  [930M]
+Remove ~/Development/AI/Qwen4/playground  [4.0K]
+Remove ~/.config/opencode  [62M]
+Remove ~/.local/share/opencode  [480K]
+Remove ~/.cache/opencode  [6.5M]
+Remove ~/.local/state/opencode  [0B]
+Remove ~/.cache/huggingface/hub/models--unsloth--Qwen4-35B-A3B-GGUF  [4.0K]
+Remove ~/.cache/huggingface/hub/.locks/models--unsloth--Qwen4-35B-A3B-GGUF  [0 (absent)]
+Run uv tool uninstall huggingface-hub  [22M at ~/.local/share/uv/tools/huggingface-hub]
+Stop server ~/Development/AI/Qwen4/llama.cpp/build/bin/llama-server  [PIDs: 33674]
+Free disk after:
+Filesystem      Size    Used   Avail Capacity iused ifree %iused  Mounted on
+/dev/disk3s5   460Gi   299Gi   134Gi    70%    4.1M  1.4G    0%   /System/Volumes/Data
+
+apply patch
+patch: completed
+~/Development/AI/Qwen4/logs/codex-scripts.md
+diff --git a/logs/codex-scripts.md b/logs/codex-scripts.md
+new file mode 100644
+index 0000000000000000000000000000000000000000..3f44a6cc3f00edb5b57e48914a97c37530adb01e
+--- /dev/null
++++ b/logs/codex-scripts.md
+@@ -0,0 +1,16 @@
++# User-facing scripts, 2026-12-05
++
++Added four executable scripts for starting the server, chatting in OpenCode, installing helpers and previewing or applying teardown. Retired `serve-test.sh` and kept both server run logs. Updated shell error handling in the build and download helpers and made the monitor enter the repo before sampling.
++
++Ran the missing-model check and teardown preview from outside the repo. The preview identified the running project server (PID 33674), listed sizes including 35G for models and 930M for tools, and reported 134 GiB available before and after. A dry run with `--logout` listed the logout action. All 11 cleanup paths had the same inodes or remained absent after that preview.
++
++ShellCheck was unavailable. Verification used syntax checks, source inspection and the permitted dry runs. No install, network request, build, download, server launch, destructive teardown or commit was performed.
++
++| Requirement | Verification | Result |
++|---|---|---|
++| 1. Start server | All 30 default argument tokens matched the spec in order by static comparison. Checked the override branches and command echo. `QUANT=NOPE` exited 1 and named `scripts/download-model.sh NOPE`. | PASS |
++| 2. Chat | Inspected the models endpoint check, local executable and PATH fallback, config path and playground working directory. A custom port also overrides the provider URL at runtime. | PASS |
++| 3. Install helpers | Inspected all four prerequisite checks, the conditional uv install and the project-local npm install pinned to OpenCode 1.19.6. | PASS |
++| 4. Teardown | Both previews exited 0. Checked the exact target list, sizes, process match and free disk output. Inspected the guarded deletion, uninstall and logout branches. | PASS |
++| 5. Shell conventions | `/bin/bash -n` passed for all seven shell scripts and the Terminal launcher. All four new scripts are executable. | PASS |
++| 6. Retire test launcher | Confirmed `scripts/serve-test.sh` was removed and both tracked server run logs were present and unchanged. | PASS |
+diff --git a/scripts/build-llama.sh b/scripts/build-llama.sh
+index fcef87e6e51287500be88a0494803d6d53d8cf2c..601371ad09383e0f69128d66994fba086e94b64f
+--- a/scripts/build-llama.sh
++++ b/scripts/build-llama.sh
+@@ -1,6 +1,6 @@
+ #!/bin/bash
+ # Clone llama.cpp master and build it with Metal (on by default on Apple Silicon).
+-set -o pipefail
++set -euo pipefail
+ cd "$(dirname "$0")/.."
+ # Xcode 26.2 is active but the Command Line Tools ship the macOS 27.2 SDK; mixing them breaks the linker.
+ # Use the Command Line Tools toolchain for this build only (no system change).
+@@ -12,6 +12,6 @@
+ git log -1 --format='commit %h  %cd  %s'
+ cmake -B build -DBUILD_SHARED_LIBS=OFF -DGGML_METAL=ON -DLLAMA_CURL=ON -DCMAKE_BUILD_TYPE=Release
+ cmake --build build --config Release -j "$(sysctl -n hw.ncpu)" --target llama-server llama-cli llama-bench llama-gguf-split
+-echo "=== build ended $(date '+%H:%M:%S MYT') exit $? ==="
++echo "=== build ended $(date '+%H:%M:%S MYT') exit 0 ==="
+ ls -la build/bin
+ ./build/bin/llama-server --version
+diff --git a/scripts/chat.sh b/scripts/chat.sh
+new file mode 100644
+index 0000000000000000000000000000000000000000..5cc1d8e445d5016125176a3ca10c0630abf4e6f3
+--- /dev/null
++++ b/scripts/chat.sh
+@@ -0,0 +1,30 @@
++#!/bin/bash
++# Open the local model in OpenCode, with playground as its working directory.
++set -euo pipefail
++cd "$(dirname "$0")/.."
++
++port=${PORT:-9931}
++if [[ ! $port =~ ^[0-9]+$ ]]; then
++  echo 'PORT must be a numeric TCP port.' >&2
++  exit 1
++fi
++api="http://127.0.0.1:$port/v1"
++if ! curl --noproxy '*' -fsS --max-time 5 "$api/models" >/dev/null; then
++  printf 'No server answered at %s/models. Run PORT=%q scripts/start-server.sh.\n' "$api" "$port" >&2
++  exit 1
++fi
++client=$PWD/tools/node_modules/.bin/opencode
++if [[ ! -x $client ]]; then
++  client=opencode
++  if ! command -v opencode >/dev/null; then
++    echo 'OpenCode is missing. Run scripts/install-tools.sh.' >&2
++    exit 1
++  fi
++fi
++export OPENCODE_CONFIG="$PWD/config/opencode.json"
++if [[ $port != 9931 ]]; then
++  export OPENCODE_CONFIG_CONTENT="{\"provider\":{\"llama.cpp\":{\"options\":{\"baseURL\":\"$api\"}}}}"
++fi
++mkdir -p playground
++cd playground
++exec "$client" "$@"
+diff --git a/scripts/download-model.sh b/scripts/download-model.sh
+index be1d3c382adcfa12cb3dcaa7d33c8593a0a2116c..4c521c4014e412f8b1f57970e8ca65eb2ed85aad
+--- a/scripts/download-model.sh
++++ b/scripts/download-model.sh
+@@ -1,6 +1,6 @@
+ #!/bin/bash
+ # Download Unsloth's Qwen4-35B-A3B UD-Q4_K_XL (2 shards, ~36 GB) plus the vision projector.
+-set -o pipefail
++set -euo pipefail
+ cd "$(dirname "$0")/.."
+ export PATH="$HOME/.local/bin:$PATH"
+ # The Xet transfer backend stalled on this Mac (150 KB in a minute). Plain HTTPS did ~25 MB/s, so turn Xet off.
+@@ -9,8 +9,8 @@
+ echo "=== download $QUANT started $(date '+%H:%M:%S MYT') ==="
+ # Two separate calls: a second name after --include is read as a filename and the pattern is ignored.
+ hf download unsloth/Qwen4-35B-A3B-GGUF mmproj-F16.gguf --local-dir models/Qwen4-35B-A3B-GGUF || exit 1
+-hf download unsloth/Qwen4-35B-A3B-GGUF --include "$QUANT/*" --local-dir models/Qwen4-35B-A3B-GGUF
+-rc=$?
++rc=0
++hf download unsloth/Qwen4-35B-A3B-GGUF --include "$QUANT/*" --local-dir models/Qwen4-35B-A3B-GGUF || rc=$?
+ echo "=== download ended $(date '+%H:%M:%S MYT') exit $rc ==="
+-du -sh models/Qwen4-35B-A3B-GGUF/*
+-exit $rc
++du -sh models/Qwen4-35B-A3B-GGUF/* || true
++exit "$rc"
+diff --git a/scripts/install-tools.sh b/scripts/install-tools.sh
+new file mode 100644
+index 0000000000000000000000000000000000000000..b3b35052e096ec7333e9e889daa8c8db66c37750
+--- /dev/null
++++ b/scripts/install-tools.sh
+@@ -0,0 +1,25 @@
++#!/bin/bash
++# Install the Hugging Face CLI in uv's user tool environment and OpenCode in tools/.
++set -euo pipefail
++cd "$(dirname "$0")/.."
++export PATH="$HOME/.local/bin:$PATH"
++
++missing=0
++for tool in uv npm cmake git; do
++  if ! command -v "$tool" >/dev/null; then
++    case $tool in
++      uv) hint="Install uv from docs.astral.sh/uv/getting-started/installation/." ;;
++      npm) hint="Install Node.js with npm from nodejs.org." ;;
++      cmake) hint="Install CMake from cmake.org/download and add cmake to PATH." ;;
++      git) hint="Install Apple's Command Line Tools with xcode-select --install." ;;
++    esac
++    printf 'Missing %s. %s\n' "$tool" "$hint" >&2
++    missing=1
++  fi
++done
++if (( missing )); then exit 1; fi
++
++if ! command -v hf >/dev/null; then
++  uv tool install 'huggingface_hub[hf_xet]'
++fi
++npm install --prefix tools opencode-ai@1.19.6
+diff --git a/scripts/monitor.sh b/scripts/monitor.sh
+index fc8fa5d855e23a15ecbbf6263bc8f8affcd1afd8..642a31301cd4913302ba1467e0d40e717d54235b
+--- a/scripts/monitor.sh
++++ b/scripts/monitor.sh
+@@ -1,5 +1,7 @@
+ #!/bin/bash
+ # Prints memory pressure, swap and the biggest memory users every 5 seconds.
++set -uo pipefail  # Keep sampling if an individual reading fails.
++cd "$(dirname "$0")/.." || exit 1
+ while true; do
+   clear
+   date "+%H:%M:%S MYT"
+diff --git a/scripts/serve-test.sh b/scripts/serve-test.sh
+deleted file mode 100644
+index 41ede7ea3d3fcb4b75c564de552800d65277af9d..0000000000000000000000000000000000000000
+--- a/scripts/serve-test.sh
++++ /dev/null
+@@ -1,16 +0,0 @@
+-#!/bin/bash
+-# First test run of llama-server, Unsloth's recommended flags for thinking mode, local files.
+-cd "$(dirname "$0")/.."
+-MODEL=models/Qwen4-35B-A3B-GGUF/UD-Q4_K_XL/Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf
+-CTX="${CTX:-32768}"
+-EXTRA="$*"
+-echo "=== llama-server start $(date '+%H:%M:%S MYT') ctx=$CTX extra='$EXTRA' ==="
+-exec llama.cpp/build/bin/llama-server \
+-  -m "$MODEL" \
+-  --mmproj models/Qwen4-35B-A3B-GGUF/mmproj-F16.gguf \
+-  --load-mode mmap --lazy-mode on -ot per_layer_token_embd=CPU \
+-  -c "$CTX" \
+-  --alias qwen4-35b-a3b \
+-  --host 127.0.0.1 --port 9931 \
+-  --temp 1.0 --top-p 0.95 --top-k 20 --min-p 0.0 \
+-  $EXTRA
+diff --git a/scripts/start-server.sh b/scripts/start-server.sh
+new file mode 100644
+index 0000000000000000000000000000000000000000..98bf9504e8c48fd6eb2fd9479e9352e97d97fe13
+--- /dev/null
++++ b/scripts/start-server.sh
+@@ -0,0 +1,44 @@
++#!/bin/bash
++# Serve the local GGUF in the foreground with the settings used in run 2.
++set -euo pipefail
++cd "$(dirname "$0")/.."
++
++server=llama.cpp/build/bin/llama-server
++models=models/Qwen4-35B-A3B-GGUF
++quant=${QUANT:-UD-Q4_K_XL}
++port=${PORT:-9931}
++projector=$models/mmproj-F16.gguf
++
++if [[ ! -f $server || ! -x $server ]]; then
++  echo "Missing executable $server. Run scripts/build-llama.sh." >&2
++  exit 1
++fi
++shopt -s nullglob
++shards=("$models/$quant/"*-00001-of-*.gguf)
++if [[ ${#shards[@]} != 1 || ! -f ${shards[0]:-} ]]; then
++  printf 'Expected one first model shard in %s/%s. Run scripts/download-model.sh %q.\n' "$models" "$quant" "$quant" >&2
++  exit 1
++fi
++args=(-m "${shards[0]}")
++if [[ ${NO_VISION:-0} != 1 ]]; then
++  if [[ ! -f $projector ]]; then
++    printf 'Missing %s. Run scripts/download-model.sh %q.\n' "$projector" "$quant" >&2
++    exit 1
++  fi
++  args+=(--mmproj "$projector")
++fi
++args+=(--load-mode mmap --lazy-mode on -ot per_layer_token_embd=CPU
++       -c "${CTX:-32768}" --alias qwen4-35b-a3b --host 127.0.0.1 --port "$port")
++if [[ ${THINKING:-on} == off ]]; then
++  args+=(--reasoning off --temp 0.7 --top-p 0.8 --presence-penalty 1.5)
++else
++  args+=(--temp 1.0 --top-p 0.95 --top-k 20 --min-p 0.0)
++fi
++if [[ ${NO_MTP:-0} != 1 ]]; then
++  args+=(--spec-type draft-mtp --spec-draft-n-max 2)
++fi
++
++printf 'Web chat: http://127.0.0.1:%s/\n' "$port"
++printf '%q ' "$server" "${args[@]}"
++printf '\n'
++exec "$server" "${args[@]}"
+diff --git a/scripts/teardown.sh b/scripts/teardown.sh
+new file mode 100644
+index 0000000000000000000000000000000000000000..721111bef379d09592dc368819c0c67e30714d78
+--- /dev/null
++++ b/scripts/teardown.sh
+@@ -0,0 +1,117 @@
++#!/bin/bash
++# Preview project cleanup, or stop the local server and remove the listed items with --yes.
++set -euo pipefail
++cd "$(dirname "$0")/.."
++
++apply=0
++logout=0
++for option in "$@"; do
++  case $option in
++    --yes) apply=1 ;;
++    --logout) logout=1 ;;
++    *) echo "Usage: $0 [--yes] [--logout]" >&2; exit 2 ;;
++  esac
++done
++
++fail() { echo "$*" >&2; exit 1; }
++repo=$(pwd -P)
++[[ ${HOME:-} == /* && -d $HOME ]] || fail 'HOME must be an existing absolute directory.'
++user_home=$(cd "$HOME" && pwd -P)
++[[ $user_home != / && $repo != / && $repo != "$user_home" ]] || fail 'Unsafe project or home directory.'
++export PATH="$HOME/.local/bin:$PATH"
++
++hf_cache="$user_home/.cache/huggingface/hub"
++hf_model=models--unsloth--Qwen4-35B-A3B-GGUF
++targets=("$repo/llama.cpp" "$repo/models" "$repo/tools" "$repo/playground"
++         "$user_home/.config/opencode" "$user_home/.local/share/opencode"
++         "$user_home/.cache/opencode" "$user_home/.local/state/opencode"
++         "$hf_cache/$hf_model" "$hf_cache/.locks/$hf_model")
++
++# Only the literal targets above may reach rm. A link at the leaf can be
++# unlinked safely, but a link higher up could redirect removal elsewhere.
++check_target() {
++  local path=$1 parent
++  [[ $path == /* && $path != / && $path != "$user_home" &&
++     $user_home != "$path/"* && $path != "$repo" && $repo != "$path/"* ]] ||
++    fail "Unsafe cleanup path: $path"
++  parent=${path%/*}
++  while [[ $parent != "$repo" && $parent != "$user_home" ]]; do
++    [[ -n $parent && ! -L $parent ]] || fail "Unsafe parent of $path: $parent"
++    parent=${parent%/*}
++  done
++}
++
++size_of() {
++  if [[ -e $1 || -L $1 ]]; then
++    du -sh "$1" | awk '{print $1}'
++  else
++    printf '0 (absent)'
++  fi
++}
++
++server="$repo/llama.cpp/build/bin/llama-server"
++server_pids() {
++  local records status=0 record
++  [[ -f $server ]] || return 0
++  # Match the executable mapped by the process, including older launches
++  # without a PID file. Other checkouts may have the same process name.
++  records=$(lsof -nP -a -c '/^llama-server$/' -d txt -Fp "$server" 2>&1) || status=$?
++  [[ $status == 1 && -z $records ]] && return 0  # lsof found no matches
++  if (( status != 0 )); then echo "$records" >&2; return 1; fi
++  while IFS= read -r record; do
++    [[ $record == ftxt ]] && continue
++    [[ $record =~ ^p([1-9][0-9]*)$ ]] || { echo "$record" >&2; return 1; }
++    printf '%s\n' "${BASH_REMATCH[1]}"
++  done <<< "$records"
++}
++
++if (( apply )); then echo 'Applying teardown.'; else echo 'Dry run. Pass --yes to apply.'; fi
++echo 'Free disk before:'
++df -h "$repo"
++for path in "${targets[@]}"; do
++  check_target "$path"
++  size=$(size_of "$path")
++  printf 'Remove %s  [%s]\n' "$path" "$size"
++done
++
++uv_dir=${UV_TOOL_DIR:-${XDG_DATA_HOME:-$user_home/.local/share}/uv/tools}
++if command -v uv >/dev/null; then uv_dir=$(uv tool dir); fi
++hf_tool="$uv_dir/huggingface-hub"
++size=$(size_of "$hf_tool")
++if (( logout )); then echo 'Run hf auth logout'; fi
++printf 'Run uv tool uninstall huggingface-hub  [%s at %s]\n' "$size" "$hf_tool"
++
++if [[ -L $repo/llama.cpp || -L $repo/llama.cpp/build || -L $repo/llama.cpp/build/bin || -L $server ]]; then
++  fail "Cannot verify server ownership through a symlink: $server"
++fi
++if pids=$(server_pids); then
++  printf 'Stop server %s  [PIDs: %s]\n' "$server" "${pids:-none}"
++elif (( apply )); then
++  fail 'Cannot identify the project server safely.'
++else
++  echo "Would check for and stop $server (process inspection unavailable)."
++fi
++
++if (( apply )); then
++  if [[ -n $pids ]]; then
++    while IFS= read -r pid; do
++      current=$(server_pids)
++      if grep -Fxq "$pid" <<< "$current"; then kill -TERM "$pid"; fi
++    done <<< "$pids"
++    for ((i=0; i<10; i++)); do
++      current=$(server_pids)
++      [[ -z $current ]] && break
++      sleep 1
++    done
++    current=$(server_pids)
++    [[ -z $current ]] || fail 'Project server is still running. Cleanup stopped.'
++  fi
++  if (( logout )); then hf auth logout; fi
++  if [[ -d $hf_tool ]]; then uv tool uninstall huggingface-hub; fi
++  for path in "${targets[@]}"; do
++    check_target "$path"
++    rm -rf -- "$path"
++  done
++fi
++echo 'Free disk after:'
++df -h "$repo"
+
+codex
+Implemented the four scripts, retired `serve-test.sh`, and preserved its run logs. All six requirements are marked **PASS** in [logs/codex-scripts.md](~/Development/AI/Qwen4/logs/codex-scripts.md).
+
+Bash syntax checks passed. Static comparison confirmed the default server arguments match the spec exactly. `QUANT=NOPE` produced the expected recovery command, and teardown’s dry run identified the running server and listed cleanup sizes without deleting anything.
+
+ShellCheck was unavailable. I made no installs, network requests, destructive runs, or commits. `LOG.md` changed concurrently outside my edits.
+tokens used
+31,781
+Implemented the four scripts, retired `serve-test.sh`, and preserved its run logs. All six requirements are marked **PASS** in [logs/codex-scripts.md](~/Development/AI/Qwen4/logs/codex-scripts.md).
+
+Bash syntax checks passed. Static comparison confirmed the default server arguments match the spec exactly. `QUANT=NOPE` produced the expected recovery command, and teardown’s dry run identified the running server and listed cleanup sizes without deleting anything.
+
+ShellCheck was unavailable. I made no installs, network requests, destructive runs, or commits. `LOG.md` changed concurrently outside my edits.
+=== ended 17:22:32 MYT exit 0 ===
