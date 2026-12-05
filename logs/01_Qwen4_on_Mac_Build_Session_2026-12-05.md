@@ -37,3 +37,11 @@ llama-server running (SERVER tile), OpenCode open (OPENCODE tile), tmux session 
 | Read README on GitHub, say go to make the repo public | Yes |
 | Teardown (`./scripts/teardown.sh --yes --global`, logouts?) after he has tried it | Yes, his go and which logins to keep |
 | Blog post for faysalaziz.com from LOG.md | Later |
+
+## Addendum: publish and teardown (19:04-19:39)
+| Time | Step |
+|---|---|
+| 19:04 | Faysal approved the README; repo made public. First push got a 403 "repository is disabled" for a few seconds, then worked |
+| 19:20 | README: Safari -> Chrome (Faysal) |
+| 19:34 | Mac audio died: model's wired memory ~30.8 GB vs ~30.5 GB macOS limit, so coreaudio couldn't start. Lesson for the blog: on 36 GB the model leaves no room for the rest of macOS |
+| 19:38 | Faysal: tear down. Server stopped (first stop command missed it, caught by the dry run), teardown.sh --yes --global, 36 GB freed, all paths verified gone. Logins kept |

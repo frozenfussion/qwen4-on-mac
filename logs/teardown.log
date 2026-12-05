@@ -1,0 +1,21 @@
+Applying teardown.
+These are shared with any other OpenCode/hf use on this Mac
+Free disk before:
+Filesystem      Size    Used   Avail Capacity iused ifree %iused  Mounted on
+/dev/disk3s5   460Gi   301Gi   132Gi    70%    4.2M  1.4G    0%   /System/Volumes/Data
+Remove /Users/aziz/Development/AI/Qwen4/llama.cpp  [490M]
+Remove /Users/aziz/Development/AI/Qwen4/models  [35G]
+Remove /Users/aziz/Development/AI/Qwen4/tools  [925M]
+Remove /Users/aziz/Development/AI/Qwen4/playground  [8.0K]
+Remove /Users/aziz/.cache/huggingface/hub/models--unsloth--Qwen4-35B-A3B-GGUF  [4.0K]
+Remove /Users/aziz/.cache/huggingface/hub/.locks/models--unsloth--Qwen4-35B-A3B-GGUF  [0 (absent)]
+Remove /Users/aziz/.config/opencode  [62M]
+Remove /Users/aziz/.local/share/opencode  [2.5M]
+Remove /Users/aziz/.cache/opencode  [6.5M]
+Remove /Users/aziz/.local/state/opencode  [8.0K]
+Run uv tool uninstall huggingface-hub  [22M at /Users/aziz/.local/share/uv/tools/huggingface-hub]
+Stop server /Users/aziz/Development/AI/Qwen4/llama.cpp/build/bin/llama-server  [PIDs: none]
+Uninstalled 2 executables: hf, tiny-agents
+Free disk after:
+Filesystem      Size    Used   Avail Capacity iused ifree %iused  Mounted on
+/dev/disk3s5   460Gi   265Gi   168Gi    62%    4.2M  1.8G    0%   /System/Volumes/Data
